@@ -4,7 +4,6 @@ import {
   getAuth,
   onAuthStateChanged,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
@@ -16,13 +15,17 @@ import {
   getDocFromServer,
   getDocs,
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   query,
   serverTimestamp,
   setDoc,
   where,
+  type Firestore,
   type Timestamp,
 } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import firebaseConfigJson from '../firebase-applet-config.json';
 import type {
   CasheaSettlement,
   Customer,
@@ -47,12 +50,48 @@ import {
   type EncryptedPosBackupPackage,
 } from './utils/encryptedBackup';
 
+const USER_WEB_FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyDzFX55U_j-TGSOPQTMeHMXHTxKdoAjImA',
+  authDomain: 'gen-lang-client-0850177046.firebaseapp.com',
+  projectId: 'gen-lang-client-0850177046',
+  storageBucket: 'gen-lang-client-0850177046.firebasestorage.app',
+  messagingSenderId: '201754889056',
+  appId: '1:201754889056:web:6f8a450f8139b1c113ec05',
+};
+
+const envMeta = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+const firebaseConfig = {
+  apiKey: envMeta.VITE_FIREBASE_API_KEY?.trim() || USER_WEB_FIREBASE_CONFIG.apiKey,
+  authDomain: envMeta.VITE_FIREBASE_AUTH_DOMAIN?.trim() || USER_WEB_FIREBASE_CONFIG.authDomain,
+  projectId: envMeta.VITE_FIREBASE_PROJECT_ID?.trim() || USER_WEB_FIREBASE_CONFIG.projectId,
+  storageBucket: envMeta.VITE_FIREBASE_STORAGE_BUCKET?.trim() || USER_WEB_FIREBASE_CONFIG.storageBucket,
+  messagingSenderId: envMeta.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() || USER_WEB_FIREBASE_CONFIG.messagingSenderId,
+  appId: envMeta.VITE_FIREBASE_APP_ID?.trim() || USER_WEB_FIREBASE_CONFIG.appId,
+};
+
 const app = initializeApp(firebaseConfig);
-const configuredDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
-export const db =
-  configuredDatabaseId && configuredDatabaseId !== '(default)'
-    ? getFirestore(app, configuredDatabaseId)
-    : getFirestore(app);
+const rawConfigDbId =
+  envMeta.VITE_FIREBASE_FIRESTORE_DATABASE_ID?.trim() ||
+  (firebaseConfigJson as { firestoreDatabaseId?: string }).firestoreDatabaseId?.trim() ||
+  '(default)';
+const configuredDatabaseId = rawConfigDbId === '(default)' ? undefined : rawConfigDbId;
+
+function initPersistentFirestore(): Firestore {
+  const settings = {
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager(),
+    }),
+  };
+  try {
+    return configuredDatabaseId
+      ? initializeFirestore(app, settings, configuredDatabaseId)
+      : initializeFirestore(app, settings);
+  } catch {
+    return configuredDatabaseId ? getFirestore(app, configuredDatabaseId) : getFirestore(app);
+  }
+}
+
+export const db = initPersistentFirestore();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 export const WORKSPACE_SCOPES = [
@@ -79,6 +118,7 @@ export const FIREBASE_PROJECT_INFO = {
   projectId: firebaseConfig.projectId,
   firestoreDatabaseId: configuredDatabaseId || '(default)',
   authDomain: firebaseConfig.authDomain,
+  usingEnvOverrides: Boolean(envMeta.VITE_FIREBASE_API_KEY?.trim() && envMeta.VITE_FIREBASE_PROJECT_ID?.trim()),
 };
 
 export enum OperationType {
@@ -208,11 +248,18 @@ export async function signInAdminWithGoogle(): Promise<{ user: FirebaseUser; dri
   try {
     credentialResult = await signInWithPopup(auth, googleProvider);
   } catch (popupError: unknown) {
-    const errCode = typeof popupError === 'object' && popupError !== null && 'code' in popupError ? String((popupError as { code: unknown }).code) : '';
-    // Si el popup fue bloqueado por el navegador o cerrado por el usuario, intentamos con redirect o lanzamos mensaje claro
-    if (errCode === 'auth/popup-blocked' || errCode === 'auth/popup-closed-by-user') {
-      await signInWithRedirect(auth, googleProvider);
-      return new Promise(() => {});
+    const errCode =
+      typeof popupError === 'object' && popupError !== null && 'code' in popupError
+        ? String((popupError as { code: unknown }).code)
+        : '';
+    if (errCode === 'auth/popup-closed-by-user' || errCode === 'auth/cancelled-popup-request') {
+      throw new Error('Inicio de sesión con Google cancelado por el usuario.');
+    }
+    if (errCode === 'auth/popup-blocked') {
+      throw new Error('El navegador bloqueó la ventana emergente de Google. Habilita ventanas emergentes e intenta de nuevo.');
+    }
+    if (errCode === 'auth/unauthorized-domain') {
+      throw new Error('Este dominio aún no está autorizado en Firebase Authentication (Authorized domains).');
     }
     throw popupError;
   }

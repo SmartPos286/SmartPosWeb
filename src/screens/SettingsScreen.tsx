@@ -10,9 +10,12 @@ import {
   FileText,
   HardDrive,
   KeyRound,
+  Laptop,
+  Link2Off,
   Lock,
   LogOut,
   Moon,
+  Printer,
   RefreshCw,
   Server,
   ShieldCheck,
@@ -23,6 +26,8 @@ import {
 } from 'lucide-react';
 import { usePos } from '../context/PosContext';
 import { FIREBASE_PROJECT_INFO, sanitizeInstanceId } from '../firebase';
+import { authenticateImprenta } from '../services/imprentaDigitalService';
+import type { ImprentaDigitalConfig } from '../types/models';
 import { downloadBinaryFile, downloadTextFile } from '../utils/csvInventory';
 import { DEFAULT_SYNC_PASSPHRASE } from '../utils/encryptedBackup';
 import { exportModuleTablePdf } from '../utils/pdfExport';
@@ -91,6 +96,9 @@ export const SettingsScreen: React.FC = () => {
     restoreLatestEncryptedBackupFromFirestore,
     syncCajaPosToDriveNow,
     restoreCajaPosFromDrive,
+    devices,
+    unlinkDevice,
+    accountLicense,
     notify,
   } = usePos();
 
@@ -104,6 +112,19 @@ export const SettingsScreen: React.FC = () => {
   const [commissionRegisters, setCommissionRegisters] = useState(state.settings.commissionRegisters);
   const [minMargin, setMinMargin] = useState(String(state.settings.minProfitMarginPercent));
 
+  const [imprentaCfg, setImprentaCfg] = useState<ImprentaDigitalConfig>(
+    state.settings.imprentaDigital || {
+      enabled: false,
+      baseUrl: '',
+      usuario: '',
+      clave: '',
+      serie: 'A',
+      ambiente: 'DEMO',
+      ultimoNumeroEmitido: '',
+    }
+  );
+  const [testingImprenta, setTestingImprenta] = useState(false);
+
   useEffect(() => {
     setStoreName(state.settings.storeName);
     setStoreRif(state.settings.storeRif);
@@ -112,6 +133,9 @@ export const SettingsScreen: React.FC = () => {
     setCashRegisterNumber(state.settings.cashRegisterNumber);
     setCommissionRegisters(state.settings.commissionRegisters);
     setMinMargin(String(state.settings.minProfitMarginPercent));
+    if (state.settings.imprentaDigital) {
+      setImprentaCfg(state.settings.imprentaDigital);
+    }
   }, [state.settings]);
 
   const [currPin, setCurrPin] = useState('');
@@ -1131,6 +1155,201 @@ export const SettingsScreen: React.FC = () => {
             El inicio de sesión con Google, las instancias en Firebase Firestore y el respaldo en Google Drive están
             disponibles únicamente desde un perfil <strong>Administrador</strong>.
           </p>
+        </div>
+      )}
+
+      {/* Dispositivos Activos & Imprenta Digital API (Solo Admin) */}
+      {isAdminProfile && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {/* Connected Devices */}
+          <div className="space-y-3 rounded-2xl border border-slate-300/60 bg-white p-5 dark:border-slate-700 dark:bg-[#1E2D48]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Laptop className="h-5 w-5 text-indigo-500" />
+                <div>
+                  <h3 className="text-sm font-extrabold">Dispositivos Conectados</h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-300">
+                    Equipos activos bajo tu cuenta Google ({devices.length} / {accountLicense?.maxDevices ?? state.settings.maxDevices ?? 1})
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {!firebaseUser ? (
+              <p className="rounded-xl border border-dashed border-slate-300 p-3 text-xs text-slate-500 dark:border-slate-600 dark:text-slate-300">
+                Inicia sesión con Google arriba para visualizar y gestionar tus dispositivos vinculados en Firestore.
+              </p>
+            ) : devices.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-slate-300 p-3 text-xs text-slate-500 dark:border-slate-600 dark:text-slate-300">
+                No hay dispositivos registrados aún en esta cuenta.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {devices.map((dev) => (
+                  <div
+                    key={dev.id}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-700 dark:bg-slate-900/50"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-bold text-slate-800 dark:text-slate-100">
+                        {dev.deviceModel || dev.id}
+                      </p>
+                      <p className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                        ID: {dev.id}
+                        {dev.lastActiveAtMs ? ` • ${new Date(dev.lastActiveAtMs).toLocaleString('es-VE')}` : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmModal({
+                          title: 'Desvincular Dispositivo',
+                          message: `¿Deseas desvincular "${dev.deviceModel || dev.id}" de esta cuenta?`,
+                          confirmLabel: 'Desvincular',
+                          danger: true,
+                          onConfirm: () => unlinkDevice(dev.id),
+                        })
+                      }
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-500/40 px-2.5 py-1.5 font-bold text-rose-600 hover:bg-rose-500/10 dark:text-rose-300"
+                    >
+                      <Link2Off className="h-3.5 w-3.5" />
+                      Desvincular
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Imprenta Digital API */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              updateSettings({
+                imprentaDigital: {
+                  ...imprentaCfg,
+                  baseUrl: imprentaCfg.baseUrl.trim(),
+                  usuario: imprentaCfg.usuario.trim(),
+                  serie: imprentaCfg.serie.trim() || 'A',
+                },
+              });
+              notify('Imprenta Digital', 'Configuración de facturación electrónica guardada.', 'success');
+            }}
+            className="space-y-3 rounded-2xl border border-slate-300/60 bg-white p-5 dark:border-slate-700 dark:bg-[#1E2D48]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Printer className="h-5 w-5 text-sky-500" />
+                <div>
+                  <h3 className="text-sm font-extrabold">Imprenta Digital API (SENIAT)</h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-300">
+                    Autenticación, emisión, consulta y anulación vía proxy seguro
+                  </p>
+                </div>
+              </div>
+              <label className="flex items-center gap-1.5 text-xs font-bold">
+                <input
+                  type="checkbox"
+                  checked={imprentaCfg.enabled}
+                  onChange={(e) => setImprentaCfg((prev) => ({ ...prev, enabled: e.target.checked }))}
+                />
+                Activa
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <label className="mb-1 block font-bold text-slate-600 dark:text-slate-300">URL Base HTTPS</label>
+                <input
+                  type="url"
+                  value={imprentaCfg.baseUrl}
+                  onChange={(e) => setImprentaCfg((prev) => ({ ...prev, baseUrl: e.target.value }))}
+                  placeholder="https://api.imprentadigital.com/api"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 dark:border-slate-600 dark:bg-slate-900"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-bold text-slate-600 dark:text-slate-300">Usuario API</label>
+                <input
+                  type="text"
+                  value={imprentaCfg.usuario}
+                  onChange={(e) => setImprentaCfg((prev) => ({ ...prev, usuario: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 dark:border-slate-600 dark:bg-slate-900"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-bold text-slate-600 dark:text-slate-300">Clave API</label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={imprentaCfg.clave}
+                  onChange={(e) => setImprentaCfg((prev) => ({ ...prev, clave: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 dark:border-slate-600 dark:bg-slate-900"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-bold text-slate-600 dark:text-slate-300">Serie</label>
+                <input
+                  type="text"
+                  value={imprentaCfg.serie}
+                  onChange={(e) => setImprentaCfg((prev) => ({ ...prev, serie: e.target.value }))}
+                  placeholder="A"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono dark:border-slate-600 dark:bg-slate-900"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-bold text-slate-600 dark:text-slate-300">Ambiente</label>
+                <select
+                  value={imprentaCfg.ambiente}
+                  onChange={(e) =>
+                    setImprentaCfg((prev) => ({
+                      ...prev,
+                      ambiente: e.target.value === 'PROD' ? 'PROD' : 'DEMO',
+                    }))
+                  }
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 dark:border-slate-600 dark:bg-slate-900"
+                >
+                  <option value="DEMO">DEMO (Pruebas)</option>
+                  <option value="PROD">PROD (Producción)</option>
+                </select>
+              </div>
+            </div>
+
+            {imprentaCfg.ultimoNumeroEmitido && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-300">
+                Último correlativo emitido: <strong className="font-mono">{imprentaCfg.ultimoNumeroEmitido}</strong>
+              </p>
+            )}
+
+            <div className="flex flex-wrap justify-end gap-2 pt-1 text-xs">
+              <button
+                type="button"
+                disabled={testingImprenta}
+                onClick={async () => {
+                  setTestingImprenta(true);
+                  try {
+                    const res = await authenticateImprenta(imprentaCfg);
+                    if (res.ok) {
+                      notify('Imprenta Digital', 'Autenticación exitosa. Token Bearer recibido.', 'success');
+                    } else {
+                      notify('Error Imprenta Digital', res.error || 'No se pudo autenticar.', 'error');
+                    }
+                  } finally {
+                    setTestingImprenta(false);
+                  }
+                }}
+                className="rounded-xl border border-sky-500/40 px-3.5 py-2 font-bold text-sky-600 hover:bg-sky-500/10 disabled:opacity-60 dark:text-sky-300"
+              >
+                {testingImprenta ? 'Probando...' : 'Probar Autenticación'}
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-sky-600 px-4 py-2 font-bold text-white hover:bg-sky-700"
+              >
+                Guardar Configuración
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

@@ -211,10 +211,11 @@ async function createApp() {
     res.setHeader('Content-Type', 'application/json');
 
     try {
-      const { message, history = [], businessContext = '' } = req.body as {
+      const { message, history = [], businessContext = '', allowWebSearch = true } = req.body as {
         message: string;
         history?: Array<{ role: 'user' | 'assistant'; text: string }>;
         businessContext?: string;
+        allowWebSearch?: boolean;
       };
 
       if (!message || typeof message !== 'string') {
@@ -239,14 +240,14 @@ Tienes la capacidad de:
 1. Interpretar y analizar solicitudes complejas sobre el negocio y consultar información detallada de la app (ventas, inventario, clientes, deudas).
 2. Proponer o ejecutar acciones de integración en el inventario (crear productos, actualizar stock o precios).
 3. Registrar nuevos clientes en el sistema.
-4. Realizar búsquedas en la web en tiempo real para tasas, normativas o información comercial.
+4. Realizar búsquedas en la web en tiempo real cuando la licencia lo permita.
 
 Responde SIEMPRE en español claro, cordial, directo y orientado a resultados. Cuando sea apropiado, usa herramientas (function calling) o genera acciones pendientes (pendingAction) para que el usuario confirme o ejecute en la app.
 Contexto actual del comercio:
 ${businessContext}`;
 
       const tools: any[] = [
-        { googleSearch: {} },
+        ...(allowWebSearch ? [{ googleSearch: {} }] : []),
         {
           functionDeclarations: [
             {
@@ -596,6 +597,76 @@ Productos: ${JSON.stringify(products.slice(0, 80))}`,
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Error organizando inventario con IA';
       res.status(500).json({ error: msg });
+    }
+  });
+
+  const ALLOWED_IMPRENTA_ENDPOINTS = new Set(['Autenticacion', 'Emision', 'EstadoDocumento', 'Anular']);
+
+  function isSafeExternalHttpsUrl(rawUrl: string): URL | null {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '0.0.0.0' ||
+        host === '::1' ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        /^10\./.test(host) ||
+        /^192\.168\./.test(host) ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+        /^169\.254\./.test(host)
+      ) {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  app.post('/api/imprenta/:endpoint', async (req, res) => {
+    const endpoint = String(req.params.endpoint || '');
+    if (!ALLOWED_IMPRENTA_ENDPOINTS.has(endpoint)) {
+      res.status(400).json({ error: 'Endpoint de Imprenta Digital no permitido.' });
+      return;
+    }
+    const { baseUrl, token, payload } = req.body as {
+      baseUrl?: string;
+      token?: string;
+      payload?: Record<string, unknown>;
+    };
+    const parsedBase = isSafeExternalHttpsUrl(String(baseUrl || '').trim());
+    if (!parsedBase) {
+      res.status(400).json({ error: 'URL base de Imprenta Digital inválida o no permitida.' });
+      return;
+    }
+
+    try {
+      const targetUrl = `${parsedBase.toString().replace(/\/+$/, '')}/${endpoint}`;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 12000);
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      };
+      if (token && typeof token === 'string') {
+        headers.Authorization = `Bearer ${token.trim()}`;
+      }
+      const response = await fetch(targetUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload ?? {}),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      const data = await response.json().catch(() => ({}));
+      res.status(response.status).json(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error conectando con Imprenta Digital';
+      res.status(502).json({ error: msg });
     }
   });
 

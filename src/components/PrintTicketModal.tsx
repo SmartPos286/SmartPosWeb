@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Download, MessageCircle, Printer, Receipt, X } from 'lucide-react';
 import { usePos } from '../context/PosContext';
 import type { DeliveryNote, DeliveryNoteItem, Quote, QuoteItem, Sale, SaleItem } from '../types/models';
-import { formatBs, formatDateOnly, formatDateTime, formatQty, formatUsd } from '../utils/currencyMath';
+import { formatBs, formatDateOnly, formatDateTimeWithSeconds, formatQty, formatUsd } from '../utils/currencyMath';
 import {
   buildWhatsAppUrlForDeliveryNote,
   buildWhatsAppUrlForQuote,
@@ -139,13 +139,14 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
                     {(doc.sale.returnedBy || doc.sale.returnedAt) && (
                       <p className="text-[10px] font-normal">
                         {doc.sale.returnedBy ? `Por: ${doc.sale.returnedBy}` : ''}
-                        {doc.sale.returnedAt ? ` • ${formatDateTime(doc.sale.returnedAt)}` : ''}
+                        {doc.sale.returnedAt ? ` • ${formatDateTimeWithSeconds(doc.sale.returnedAt)}` : ''}
                       </p>
                     )}
                   </div>
                 )}
                 <div className="space-y-0.5 border-b border-dashed border-slate-300 py-2.5">
-                  <p>Fecha: {formatDateTime(doc.sale.timestamp)}</p>
+                  <p>Emisión: {formatDateTimeWithSeconds(doc.sale.timestamp)}</p>
+                  {doc.sale.creditDueDate > 0 && <p>Vencimiento: {formatDateOnly(doc.sale.creditDueDate)}</p>}
                   <p className="font-bold">Factura N°: #{doc.sale.id}</p>
                   <p>
                     Caja: {doc.sale.cashRegisterNumber} • Cajero: {doc.sale.cashierName}
@@ -174,7 +175,7 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
 
                 <div className="space-y-1 py-2.5 text-right">
                   <p>Tasa BCV: Bs. {doc.sale.rateBcv.toFixed(2)}</p>
-                  <p>Base Imponible (16%): {formatBs(doc.sale.baseTaxableUsd * doc.sale.rateBcv)}</p>
+                  <p>Base Imponible G (16%): {formatBs(doc.sale.baseTaxableUsd * doc.sale.rateBcv)}</p>
                   {doc.sale.discountUsd > 0.001 && (
                     <p className="text-emerald-700">
                       Descuento pre-IVA: -{formatBs(doc.sale.discountUsd * doc.sale.rateBcv)}
@@ -191,6 +192,14 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
                     TOTAL: {formatBs(doc.sale.totalBs || doc.sale.totalUsd * doc.sale.rateBcv)}
                   </p>
                   <p className="text-[11px] text-slate-600">Ref. USD: {formatUsd(doc.sale.totalUsd)}</p>
+                  <div className="mt-2 border-t border-dashed border-slate-300 pt-1.5 text-left text-[10px] text-slate-600">
+                    <p className="font-bold text-slate-800">Formas de Pago:</p>
+                    {doc.sale.paymentCashUsd > 0.001 && <p>• Efectivo USD: {formatUsd(doc.sale.paymentCashUsd)}</p>}
+                    {doc.sale.paymentMobileBs > 0.001 && <p>• Pago Móvil: {formatBs(doc.sale.paymentMobileBs)}</p>}
+                    {doc.sale.paymentCardBs > 0.001 && <p>• Punto / Tarjeta: {formatBs(doc.sale.paymentCardBs)}</p>}
+                    {doc.sale.paymentCasheaUsd > 0.001 && <p>• Cashea: {formatUsd(doc.sale.paymentCasheaUsd)}</p>}
+                    {doc.sale.paymentCreditUsd > 0.001 && <p>• Crédito: {formatUsd(doc.sale.paymentCreditUsd)}</p>}
+                  </div>
                 </div>
               </>
             )}
@@ -199,7 +208,7 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
               <>
                 <div className="space-y-0.5 border-b border-dashed border-slate-300 py-2.5">
                   <p className="font-bold">Presupuesto: {doc.quote.quoteNumber}</p>
-                  <p>Fecha: {formatDateTime(doc.quote.timestamp)}</p>
+                  <p>Fecha: {formatDateTimeWithSeconds(doc.quote.timestamp)}</p>
                   <p>Válido hasta: {formatDateOnly(doc.quote.validUntil)}</p>
                   <p>Cliente: {doc.quote.customerName}</p>
                   <p>CI/RIF: {doc.quote.customerDocument}</p>
@@ -229,7 +238,7 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
               <>
                 <div className="space-y-0.5 border-b border-dashed border-slate-300 py-2.5">
                   <p className="font-bold">Nota N°: {doc.note.noteNumber}</p>
-                  <p>Fecha: {formatDateTime(doc.note.timestamp)}</p>
+                  <p>Fecha: {formatDateTimeWithSeconds(doc.note.timestamp)}</p>
                   <p>Cliente: {doc.note.customerName}</p>
                   <p>CI/RIF: {doc.note.customerDocument}</p>
                   {doc.note.recipientName && <p>Recibe: {doc.note.recipientName}</p>}

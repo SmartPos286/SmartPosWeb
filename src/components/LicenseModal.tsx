@@ -8,12 +8,24 @@ export const LicenseModal: React.FC = () => {
     isLicenseOpen,
     setIsLicenseOpen,
     isLicensed,
-    todaySalesCount,
+    todayMovementsCount,
+    accountLicense,
     activateLicense,
   } = usePos();
   const [keyInput, setKeyInput] = useState(state.settings.licenseKey || '');
 
   if (!isLicenseOpen) return null;
+
+  const effectiveMaxProducts = accountLicense
+    ? accountLicense.unlimitedInventory
+      ? Infinity
+      : accountLicense.customProductLimit
+    : state.settings.maxProductsLimit;
+  const effectiveMaxDaily = accountLicense
+    ? accountLicense.unlimitedDailyInvoices
+      ? Infinity
+      : accountLicense.customDailyInvoiceLimit
+    : state.settings.maxDailyInvoicesLimit;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -50,38 +62,68 @@ export const LicenseModal: React.FC = () => {
                 : 'border-amber-500/40 bg-amber-500/10'
             }`}
           >
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-bold">
-                {state.settings.licenseType === 'PRO_LIFETIME'
-                  ? 'Licencia Maestra Vitalicia'
-                  : isLicensed
-                    ? 'Licencia Comercial Activa'
-                    : 'Modo Prueba Gratuita'}
+                {accountLicense
+                  ? accountLicense.planLabel || accountLicense.planCode
+                  : state.settings.licenseType === 'PRO_LIFETIME'
+                    ? 'Licencia Maestra Vitalicia'
+                    : isLicensed
+                      ? 'Licencia Comercial Activa'
+                      : 'Modo Prueba Gratuita'}
               </span>
               {isLicensed ? (
-                <CheckCircle2 className="h-5 w-5 text-emerald-500" />
+                <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-500" />
               ) : (
-                <Sparkles className="h-5 w-5 text-amber-500" />
+                <Sparkles className="h-5 w-5 shrink-0 text-amber-500" />
               )}
             </div>
+
+            {accountLicense && (
+              <div className="mt-2 space-y-1 rounded-lg bg-white/70 p-2.5 text-[11px] text-slate-700 dark:bg-slate-900/50 dark:text-slate-200">
+                <p>
+                  • Correo: <strong className="font-mono">{accountLicense.email}</strong>
+                </p>
+                <p>
+                  • Estado nube: <strong>{accountLicense.status}</strong> • Plan:{' '}
+                  <strong>{accountLicense.planCode}</strong>
+                </p>
+                <p>
+                  • Módulos: Pedidos{' '}
+                  <strong>{accountLicense.ordersEnabled ? 'Activo' : 'Off'}</strong> • SmartList286{' '}
+                  <strong>{accountLicense.catalogEnabled ? 'Activo' : 'Off'}</strong>
+                </p>
+                <p>
+                  • Asistente Oli: <strong>{accountLicense.assistantMode}</strong> • Dispositivos máx:{' '}
+                  <strong className="font-mono-num">{accountLicense.maxDevices ?? 1}</strong>
+                </p>
+                {accountLicense.expiryTimestampMs > 0 && !accountLicense.fullTime && (
+                  <p>
+                    • Vence:{' '}
+                    <strong>{new Date(accountLicense.expiryTimestampMs).toLocaleDateString('es-VE')}</strong>
+                  </p>
+                )}
+              </div>
+            )}
+
             {!isLicensed ? (
               <div className="mt-2 space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <p>
                   • Productos registrados:{' '}
                   <strong className="font-mono-num">
-                    {state.products.length} / {state.settings.maxProductsLimit}
+                    {state.products.length} / {Number.isFinite(effectiveMaxProducts) ? effectiveMaxProducts : '∞'}
                   </strong>
                 </p>
                 <p>
-                  • Facturas emitidas hoy:{' '}
+                  • Movimientos hoy (ventas + notas + presupuestos):{' '}
                   <strong className="font-mono-num">
-                    {todaySalesCount} / {state.settings.maxDailyInvoicesLimit}
+                    {todayMovementsCount} / {Number.isFinite(effectiveMaxDaily) ? effectiveMaxDaily : '∞'}
                   </strong>
                 </p>
               </div>
             ) : (
-              <p className="mt-1 text-xs text-emerald-700 dark:text-emerald-300">
-                Facturación diaria, productos, respaldo y usuarios ilimitados habilitados.
+              <p className="mt-2 text-xs text-emerald-700 dark:text-emerald-300">
+                Facturación diaria, productos, respaldo y usuarios habilitados según tu plan activo.
               </p>
             )}
           </div>

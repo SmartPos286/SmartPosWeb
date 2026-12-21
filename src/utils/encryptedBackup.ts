@@ -35,6 +35,9 @@ export const IV_BYTES_LENGTH = 12;
 export const AUTH_TAG_BYTES_LENGTH = 16;
 export const HEADER_BYTES_LENGTH = 19;
 
+/** Límite máximo de caracteres Base64 permitido por firestore.rules / Android */
+export const MAX_ENCRYPTED_PAYLOAD_CHARS = 950_000;
+
 /**
  * Esquema Exacto del JSON Interno (EncryptedPosBackupPackage)
  * Diseñado para interoperabilidad 100% con la aplicación compañera Android/Kotlin
@@ -49,6 +52,24 @@ export interface EncryptedPosBackupPackage {
   bcvRate: number;
   isCompanyRegistered: boolean;
   companyRegisteredAt: number;
+  // Campos de licencia interoperables con Android
+  isLicensed?: boolean;
+  licenseKey?: string;
+  licenseAdminUser?: string;
+  licenseGoogleAccount?: string;
+  licenseActivatedAt?: number;
+  isUnlimitedInventory?: boolean;
+  customProductLimit?: number;
+  isUnlimitedDailyInvoices?: boolean;
+  customDailyInvoiceLimit?: number;
+  isFullTimeLicense?: boolean;
+  hasUsedTrialCode12345678?: boolean;
+  licenseExpiryTimestamp?: number;
+  licenseStatus?: string;
+  maxDevices?: number;
+  ordersEnabled?: boolean;
+  catalogEnabled?: boolean;
+  assistantMode?: string;
 
   products: Array<{
     id: number;
@@ -545,6 +566,25 @@ export function buildEncryptedPosBackupPackage(
     bcvRate: state.settings.bcvRate > 0 ? state.settings.bcvRate : 1.0,
     isCompanyRegistered: Boolean(state.settings.companyRegistered),
     companyRegisteredAt: now,
+    isLicensed: state.settings.licenseType !== 'FREE_TRIAL',
+    licenseKey: state.settings.licenseKey || '',
+    licenseAdminUser: state.settings.licenseAdminUser || '',
+    licenseGoogleAccount: state.settings.licenseGoogleAccount || state.settings.licensedClientEmail || '',
+    licenseActivatedAt: state.settings.licenseActivatedAt || 0,
+    isUnlimitedInventory: Boolean(state.settings.isUnlimitedInventory ?? state.settings.licenseType !== 'FREE_TRIAL'),
+    customProductLimit: Number(state.settings.maxProductsLimit || 10),
+    isUnlimitedDailyInvoices: Boolean(
+      state.settings.isUnlimitedDailyInvoices ?? state.settings.licenseType !== 'FREE_TRIAL'
+    ),
+    customDailyInvoiceLimit: Number(state.settings.maxDailyInvoicesLimit || 5),
+    isFullTimeLicense: Boolean(state.settings.isFullTimeLicense ?? state.settings.licenseType === 'PRO_LIFETIME'),
+    hasUsedTrialCode12345678: Boolean(state.settings.hasUsedTrialCode12345678),
+    licenseExpiryTimestamp: Number(state.settings.licenseExpiryTimestamp || 0),
+    licenseStatus: state.settings.licenseStatus || (state.settings.licenseType !== 'FREE_TRIAL' ? 'ACTIVE' : 'LIMITED'),
+    maxDevices: state.settings.maxDevices,
+    ordersEnabled: state.settings.ordersEnabled,
+    catalogEnabled: state.settings.catalogEnabled,
+    assistantMode: state.settings.assistantMode,
 
     products: (state.products || []).map((p) => ({
       id: Number(p.id),
@@ -813,6 +853,28 @@ export function restoreEncryptedPosBackupPackage(
     bcvRate: typeof pkg.bcvRate === 'number' && pkg.bcvRate > 0 ? pkg.bcvRate : prevSettings.bcvRate,
     companyRegistered:
       typeof pkg.isCompanyRegistered === 'boolean' ? pkg.isCompanyRegistered : prevSettings.companyRegistered,
+    licenseKey: pkg.licenseKey ?? prevSettings.licenseKey,
+    licenseAdminUser: pkg.licenseAdminUser ?? prevSettings.licenseAdminUser,
+    licenseGoogleAccount: pkg.licenseGoogleAccount ?? prevSettings.licenseGoogleAccount,
+    licenseActivatedAt: pkg.licenseActivatedAt ?? prevSettings.licenseActivatedAt,
+    isUnlimitedInventory: pkg.isUnlimitedInventory ?? prevSettings.isUnlimitedInventory,
+    maxProductsLimit:
+      typeof pkg.customProductLimit === 'number' && pkg.customProductLimit > 0
+        ? pkg.customProductLimit
+        : prevSettings.maxProductsLimit,
+    isUnlimitedDailyInvoices: pkg.isUnlimitedDailyInvoices ?? prevSettings.isUnlimitedDailyInvoices,
+    maxDailyInvoicesLimit:
+      typeof pkg.customDailyInvoiceLimit === 'number' && pkg.customDailyInvoiceLimit > 0
+        ? pkg.customDailyInvoiceLimit
+        : prevSettings.maxDailyInvoicesLimit,
+    isFullTimeLicense: pkg.isFullTimeLicense ?? prevSettings.isFullTimeLicense,
+    hasUsedTrialCode12345678: pkg.hasUsedTrialCode12345678 ?? prevSettings.hasUsedTrialCode12345678,
+    licenseExpiryTimestamp: pkg.licenseExpiryTimestamp ?? prevSettings.licenseExpiryTimestamp,
+    licenseStatus: (pkg.licenseStatus as StoreSettings['licenseStatus']) ?? prevSettings.licenseStatus,
+    maxDevices: pkg.maxDevices ?? prevSettings.maxDevices,
+    ordersEnabled: pkg.ordersEnabled ?? prevSettings.ordersEnabled,
+    catalogEnabled: pkg.catalogEnabled ?? prevSettings.catalogEnabled,
+    assistantMode: (pkg.assistantMode as StoreSettings['assistantMode']) ?? prevSettings.assistantMode,
   };
 
   return {
@@ -835,7 +897,8 @@ export function restoreEncryptedPosBackupPackage(
 }
 
 /**
- * Cifra el paquete completo y lo devuelve como Base64 (formato usado en Firestore o archivos de texto)
+ * Cifra el paquete completo y lo devuelve como Base64 (formato usado en Firestore o archivos de texto).
+ * Verifica el límite máximo de 950,000 caracteres exigido para interoperabilidad Android/Firestore.
  */
 export async function encryptBackupPackageToBase64(
   pkg: EncryptedPosBackupPackage,
@@ -844,7 +907,13 @@ export async function encryptBackupPackageToBase64(
 ): Promise<string> {
   const jsonStr = JSON.stringify(pkg);
   const binaryBytes = await encryptJsonToBinary(jsonStr, passphrase, formatVersion);
-  return uint8ArrayToBase64(binaryBytes);
+  const b64 = uint8ArrayToBase64(binaryBytes);
+  if (formatVersion === 2 && b64.length > MAX_ENCRYPTED_PAYLOAD_CHARS) {
+    throw new Error(
+      `El respaldo cifrado (${b64.length.toLocaleString()} caracteres) supera el límite de Firestore (${MAX_ENCRYPTED_PAYLOAD_CHARS.toLocaleString()}). Exporta localmente o reduce el historial.`
+    );
+  }
+  return b64;
 }
 
 /**

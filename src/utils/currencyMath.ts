@@ -163,6 +163,19 @@ export function formatDateTime(ts: number): string {
   });
 }
 
+export function formatDateTimeWithSeconds(ts: number): string {
+  if (!ts) return '—';
+  return new Date(ts).toLocaleString('es-VE', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+}
+
 export function formatDateOnly(ts: number): string {
   if (!ts) return '—';
   return new Date(ts).toLocaleDateString('es-VE', {

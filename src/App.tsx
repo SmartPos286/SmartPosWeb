@@ -18,19 +18,36 @@ import { HomeModulesScreen } from './screens/HomeModulesScreen';
 import { InventoryScreen } from './screens/InventoryScreen';
 import { InvoicesScreen } from './screens/InvoicesScreen';
 import { LoginScreen } from './screens/LoginScreen';
+import { OrdersScreen } from './screens/OrdersScreen';
 import { PosScreen } from './screens/PosScreen';
 import { PosTerminalRecordsScreen } from './screens/PosTerminalRecordsScreen';
 import { QuotesScreen } from './screens/QuotesScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
+import { SmartListScreen } from './screens/SmartListScreen';
 import { SummaryScreen } from './screens/SummaryScreen';
 import { SuppliersScreen } from './screens/SuppliersScreen';
 import { UsersScreen } from './screens/UsersScreen';
 import { WithholdingsScreen } from './screens/WithholdingsScreen';
 
 const MainRouter: React.FC = () => {
-  const { currentUser, activeRoute } = usePos();
+  const { currentUser, activeRoute, isFirebaseAuthReady, licenseAccessState, authGateError } = usePos();
 
-  if (!currentUser) {
+  if (!isFirebaseAuthReady || (licenseAccessState === 'CHECKING' && !authGateError)) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[var(--app-bg)] p-6 text-[var(--app-on-bg)]">
+        <div className="w-full max-w-sm rounded-3xl border border-slate-300/70 bg-white/95 p-8 text-center shadow-xl dark:border-slate-700/80 dark:bg-[#1E2D48]/95">
+          <div className="mx-auto mb-4 h-10 w-10 animate-spin rounded-full border-4 border-indigo-500 border-t-transparent" />
+          <h2 className="text-base font-extrabold">Verificando sesión y licencia...</h2>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-300">
+            Validando acceso en Firebase Firestore
+          </p>
+        </div>
+        <ToastContainer />
+      </div>
+    );
+  }
+
+  if (licenseAccessState !== 'GRANTED' || !currentUser) {
     return (
       <>
         <LoginScreen />
@@ -46,6 +63,8 @@ const MainRouter: React.FC = () => {
         return <HomeModulesScreen />;
       case 'pos':
         return <PosScreen />;
+      case 'orders':
+        return <OrdersScreen />;
       case 'quotes':
         return <QuotesScreen />;
       case 'delivery_notes':
@@ -54,6 +73,8 @@ const MainRouter: React.FC = () => {
         return <InvoicesScreen />;
       case 'inventory':
         return <InventoryScreen />;
+      case 'smartlist':
+        return <SmartListScreen />;
       case 'withholdings':
         return <WithholdingsScreen />;
       case 'suppliers':

@@ -11,5 +11,7 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
+    emptyOutDir: true,
+    assetsDir: 'assets',
   },
 });

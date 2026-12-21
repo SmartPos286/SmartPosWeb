@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Check, Edit, FileText, Minus, Plus, Trash2, UserCheck, X } from 'lucide-react';
 import { usePos } from '../context/PosContext';
-import type { AppRoute, User, UserRole } from '../types/models';
+import type { AppRoute, AssistantLevel, User, UserRole } from '../types/models';
 import {
   defaultRoutesForRole,
   encodeAllowedRoutes,
@@ -20,6 +20,7 @@ export const UsersScreen: React.FC = () => {
     username: string;
     pin: string;
     role: UserRole;
+    assistantLevel: AssistantLevel;
     canEarnCommission: boolean;
     selectedRoutes: Set<Exclude<AppRoute, 'home'>>;
   } | null>(null);
@@ -33,6 +34,7 @@ export const UsersScreen: React.FC = () => {
       username: '',
       pin: '',
       role: 'CASHIER',
+      assistantLevel: 'LOCAL',
       canEarnCommission: true,
       selectedRoutes: defaultRoutesForRole('CASHIER'),
     });
@@ -44,6 +46,7 @@ export const UsersScreen: React.FC = () => {
       username: u.username,
       pin: u.pin,
       role: u.role,
+      assistantLevel: u.assistantLevel || 'TEXT',
       canEarnCommission: u.canEarnCommission,
       selectedRoutes: resolveAllowedRoutes(u),
     });
@@ -57,6 +60,7 @@ export const UsersScreen: React.FC = () => {
       username: editing.username,
       pin: editing.pin,
       role: editing.role,
+      assistantLevel: editing.assistantLevel,
       avatarUrl: '',
       canEarnCommission: editing.role === 'SUPERVISOR' ? false : editing.canEarnCommission,
       allowedModules: encodeAllowedRoutes(editing.selectedRoutes),
@@ -217,6 +221,22 @@ export const UsersScreen: React.FC = () => {
                     <option value="ADMIN">ADMIN</option>
                     <option value="SUPERVISOR">SUPERVISOR</option>
                     <option value="CASHIER">CASHIER</option>
+                    <option value="ORDERS">ORDERS (Pedidos)</option>
+                  </select>
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="mb-1 block font-bold">Nivel Asistente IA (Oli)</label>
+                  <select
+                    value={editing.assistantLevel}
+                    onChange={(e) =>
+                      setEditing({ ...editing, assistantLevel: e.target.value as AssistantLevel })
+                    }
+                    className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 dark:border-slate-600 dark:bg-slate-900"
+                  >
+                    <option value="NONE">NONE (Desactivado)</option>
+                    <option value="LOCAL">LOCAL (Solo análisis local)</option>
+                    <option value="TEXT">TEXT (Gemini texto + herramientas)</option>
+                    <option value="LIVE">LIVE (Texto + voz en vivo)</option>
                   </select>
                 </div>
               </div>

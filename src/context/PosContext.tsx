@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_SETTINGS,
   MASTER_SUPERUSER,
@@ -9,17 +9,25 @@ import {
   SEED_USERS,
 } from '../data/seedData';
 import type {
+  AccountLicense,
   AppRoute,
   AssistantAction,
   AssistantMessage,
   CartItem,
   CasheaSettlement,
+  CatalogStateIndex,
   Customer,
   DeliveryNote,
   DeliveryNoteItem,
+  DeviceRecord,
   Expense,
   HeldSale,
   HeldSaleItem,
+  Order,
+  OrderItem,
+  OrderOrigin,
+  OrderPaymentStatus,
+  OrderStatus,
   PosTerminalRecord,
   Product,
   PurchaseInvoice,
@@ -46,7 +54,22 @@ import {
 } from '../utils/currencyMath';
 import type { ParsedCsvProductRow } from '../utils/csvInventory';
 import { validateSubscriptionKey } from '../utils/licenses';
-import { isSuperUser, resolveAllowedRoutes } from '../utils/permissions';
+import { isGlobalLicenseAdmin, isSuperUser, resolveEffectiveRoutes } from '../utils/permissions';
+import { evaluateAssistantGate, recordAssistantTurnUsage } from '../utils/assistantGate';
+import { getDeviceModelLabel, getOrCreateLocalDeviceId, orderDocId } from '../utils/canonicalIds';
+import {
+  checkIsAdminDoc,
+  deleteAccountLicenseAsAdmin,
+  evaluateLicenseAccess,
+  recordOrderAtomically,
+  registerActiveDevice,
+  removeDeviceRecord,
+  startRealtimeFirestoreSync,
+  updateOrderStatusAtomically,
+  upsertAccountLicenseAsAdmin,
+  verifyAccountLicenseAccess,
+  type RealtimeSyncHandle,
+} from '../services/firestoreSyncService';
 import {
   auth,
   clearCachedDriveAccessToken,
@@ -337,6 +360,43 @@ interface PosContextValue {
   restoreCajaPosFromDrive: () => Promise<boolean>;
   refreshDriveFileMeta: () => Promise<void>;
 
+  // Android-Parity Real-Time Cloud State (Licenses, Orders, Devices, SmartList286 Index)
+  licenseAccessState: 'CHECKING' | 'DENIED' | 'GRANTED';
+  isVerifyingLicense: boolean;
+  authGateError: string | null;
+  signInWithGoogleLicenseGate: () => Promise<boolean>;
+  signOutGoogleLicenseGate: () => Promise<void>;
+  accountLicense: AccountLicense | null;
+  isGlobalAdmin: boolean;
+  adminLicensesList: AccountLicense[];
+  saveAccountLicenseAdmin: (payload: Omit<AccountLicense, 'id' | 'createdAtMs' | 'updatedAtMs'>) => Promise<boolean>;
+  deleteAccountLicenseAdmin: (licId: string) => Promise<boolean>;
+  devices: DeviceRecord[];
+  unlinkDevice: (deviceId: string) => Promise<boolean>;
+  catalogStateIndex: CatalogStateIndex | null;
+  orders: Order[];
+  orderItems: OrderItem[];
+  createOrder: (input: {
+    origin: OrderOrigin;
+    customerName: string;
+    customerDocument: string;
+    customerPhone: string;
+    notes: string;
+    items: Array<{
+      productId: number;
+      productName: string;
+      quantity: number;
+      priceUsd: number;
+      isTaxExempt: boolean;
+    }>;
+  }) => Promise<boolean>;
+  transitionOrderStatus: (
+    order: Order,
+    patch: { status?: OrderStatus; paymentStatus?: OrderPaymentStatus; notes?: string }
+  ) => Promise<boolean>;
+  collectOrderIntoPos: (order: Order) => Promise<void>;
+  todayMovementsCount: number;
+
   // Assistant "Oli"
   assistantMessages: AssistantMessage[];
   isAssistantLoading: boolean;
@@ -397,6 +457,17 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [driveSyncStatus, setDriveSyncStatus] = useState<'IDLE' | 'SYNCING' | 'OK' | 'ERROR'>('IDLE');
   const [driveLastSyncedAt, setDriveLastSyncedAt] = useState<string | null>(null);
   const [driveFileMeta, setDriveFileMeta] = useState<DriveFileMeta | null>(null);
+  const [licenseAccessState, setLicenseAccessState] = useState<'CHECKING' | 'DENIED' | 'GRANTED'>('CHECKING');
+  const [isVerifyingLicense, setIsVerifyingLicense] = useState(false);
+  const [authGateError, setAuthGateError] = useState<string | null>(null);
+  const authGateReasonRef = useRef<string | null>(null);
+  const [accountLicense, setAccountLicense] = useState<AccountLicense | null>(null);
+  const [hasAdminDoc, setHasAdminDoc] = useState(false);
+  const [adminLicensesList, setAdminLicensesList] = useState<AccountLicense[]>([]);
+  const [devices, setDevices] = useState<DeviceRecord[]>([]);
+  const [catalogStateIndex, setCatalogStateIndex] = useState<CatalogStateIndex | null>(null);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [orderItems, setOrderItems] = useState<OrderItem[]>([]);
   const [isAssistantLoading, setIsAssistantLoading] = useState(false);
   const [assistantMessages, setAssistantMessages] = useState<AssistantMessage[]>([
     {
@@ -407,10 +478,39 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     },
   ]);
 
+  const playOrderReadyChime = useCallback(() => {
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(660, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(990, ctx.currentTime + 0.16);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.36);
+    } catch {
+      // audio blocked or unavailable
+    }
+  }, []);
+
   useEffect(() => {
+    let syncHandle: RealtimeSyncHandle | null = null;
+
     const unsub = onAuthStateChanged(auth, (user) => {
+      if (syncHandle) {
+        syncHandle.stopSync();
+        syncHandle = null;
+      }
+
       setFirebaseUser(user);
       setIsFirebaseAuthReady(true);
+
       if (!user) {
         clearCachedDriveAccessToken();
         setHasDriveToken(false);
@@ -421,7 +521,129 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCloudInstances([]);
         setLatestEncryptedBackupMeta(null);
         setEncryptedBackupList([]);
+        setAccountLicense(null);
+        setHasAdminDoc(false);
+        setAdminLicensesList([]);
+        setDevices([]);
+        setCatalogStateIndex(null);
+        setLicenseAccessState('DENIED');
+        setIsVerifyingLicense(false);
+        if (authGateReasonRef.current) {
+          setAuthGateError(authGateReasonRef.current);
+          authGateReasonRef.current = null;
+        }
+        setState((prev) => (prev.currentUserId !== null ? { ...prev, currentUserId: null } : prev));
       } else {
+        setLicenseAccessState('CHECKING');
+        setIsVerifyingLicense(true);
+        void (async () => {
+          const isAdmDoc = await checkIsAdminDoc(user.uid);
+          const access = await verifyAccountLicenseAccess(user, isAdmDoc);
+
+          if (!access.allowed) {
+            const msg =
+              access.message ||
+              'Acceso rechazado: tu cuenta no posee una licencia activa en SmartPOS286.';
+            authGateReasonRef.current = msg;
+            setAuthGateError(msg);
+            setLicenseAccessState('DENIED');
+            setIsVerifyingLicense(false);
+            setAccountLicense(null);
+            setHasAdminDoc(false);
+            setState((prev) => (prev.currentUserId !== null ? { ...prev, currentUserId: null } : prev));
+            await signOutGoogleAccount().catch(() => null);
+            return;
+          }
+
+          setHasAdminDoc(isAdmDoc);
+          setAccountLicense(access.license);
+
+          if (!access.isAdmin) {
+            const devRes = await registerActiveDevice(user, access.license?.maxDevices);
+            if (!devRes.ok) {
+              const msg =
+                devRes.error ||
+                'Acceso rechazado: alcanzaste el límite máximo de dispositivos permitidos por tu licencia.';
+              authGateReasonRef.current = msg;
+              setAuthGateError(msg);
+              setLicenseAccessState('DENIED');
+              setIsVerifyingLicense(false);
+              setAccountLicense(null);
+              setState((prev) => (prev.currentUserId !== null ? { ...prev, currentUserId: null } : prev));
+              await signOutGoogleAccount().catch(() => null);
+              return;
+            }
+          } else {
+            void registerActiveDevice(user, access.license?.maxDevices).catch(() => null);
+          }
+
+          authGateReasonRef.current = null;
+          setAuthGateError(null);
+          setLicenseAccessState('GRANTED');
+          setIsVerifyingLicense(false);
+
+          syncHandle = startRealtimeFirestoreSync(user, isAdmDoc, {
+            onLicenseChange: (lic) => {
+              if (!access.isAdmin) {
+                const liveCheck = evaluateLicenseAccess(lic, false, user.email || undefined);
+                if (!liveCheck.allowed) {
+                  const revokeMsg =
+                    liveCheck.message ||
+                    'Tu sesión fue cerrada porque la licencia dejó de estar activa.';
+                  authGateReasonRef.current = revokeMsg;
+                  setAuthGateError(revokeMsg);
+                  setLicenseAccessState('DENIED');
+                  setAccountLicense(null);
+                  setState((prev) => (prev.currentUserId !== null ? { ...prev, currentUserId: null } : prev));
+                  void signOutGoogleAccount().catch(() => null);
+                  return;
+                }
+              }
+              setAccountLicense(lic);
+            },
+            onAdminLicensesList: (list) => {
+              setAdminLicensesList(list);
+            },
+            onOrdersChange: (nextOrders, nextItems, newlyReady) => {
+              setOrders(nextOrders);
+              setOrderItems(nextItems);
+              if (newlyReady.length > 0) {
+                playOrderReadyChime();
+                setToasts((prev) => [
+                  ...prev.slice(-3),
+                  {
+                    id: `ord-ready-${Date.now()}`,
+                    title: 'Pedido Listo',
+                    message: `Pedido #${newlyReady[0].orderNumber} marcado como ENTREGADO.`,
+                    type: 'success',
+                  },
+                ]);
+              }
+            },
+            onDevicesChange: (list) => setDevices(list),
+            onCatalogStateChange: (idx) => setCatalogStateIndex(idx),
+            onRemoteEncryptedBackup: (remote) => {
+              void decryptPayloadToPackage(remote.encryptedPayload, DEFAULT_SYNC_PASSPHRASE)
+                .then((pkg) => {
+                  setState((prev) => {
+                    const restored = restoreEncryptedPosBackupPackage(pkg, prev.settings);
+                    let usersToKeep = restored.users.length > 0 ? restored.users : prev.users;
+                    if (!usersToKeep.some((u) => isSuperUser(u))) {
+                      usersToKeep = [MASTER_SUPERUSER, ...usersToKeep];
+                    }
+                    return {
+                      ...prev,
+                      ...restored,
+                      users: usersToKeep,
+                      currentUserId: prev.currentUserId,
+                    };
+                  });
+                })
+                .catch(() => null);
+            },
+          });
+        })();
+
         void fetchLatestEncryptedBackupFromFirestore(user, 'latest')
           .then((latestDoc) => {
             if (latestDoc) setLatestEncryptedBackupMeta(latestDoc);
@@ -438,8 +660,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setFirebaseConnected(res.ok);
       setFirebaseStatusText(res.statusText);
     });
-    return () => unsub();
-  }, []);
+    return () => {
+      if (syncHandle) syncHandle.stopSync();
+      unsub();
+    };
+  }, [playOrderReadyChime]);
 
   // Persist to localStorage
   useEffect(() => {
@@ -480,12 +705,31 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [state.users, state.currentUserId]
   );
 
-  const allowedRoutes = useMemo(() => resolveAllowedRoutes(currentUser), [currentUser]);
+  const isGlobalAdmin = useMemo(
+    () => isGlobalLicenseAdmin(firebaseUser?.email, hasAdminDoc, Boolean(firebaseUser?.emailVerified)),
+    [firebaseUser?.email, firebaseUser?.emailVerified, hasAdminDoc]
+  );
+
+  const isLicensed = useMemo(() => {
+    if (accountLicense) {
+      if (accountLicense.active && accountLicense.status === 'ACTIVE') {
+        if (accountLicense.fullTime || accountLicense.expiryTimestampMs === 0) return true;
+        return accountLicense.expiryTimestampMs > Date.now();
+      }
+      return false;
+    }
+    return state.settings.licenseType !== 'FREE_TRIAL';
+  }, [accountLicense, state.settings.licenseType]);
+
+  const allowedRoutes = useMemo(
+    () => resolveEffectiveRoutes(currentUser, accountLicense, isLicensed),
+    [accountLicense, currentUser, isLicensed]
+  );
 
   const setActiveRoute = useCallback(
     (route: AppRoute) => {
       if (route !== 'home' && !allowedRoutes.has(route)) {
-        notify('Acceso Restringido', 'Tu perfil no tiene permiso para acceder a este módulo.', 'warning');
+        notify('Acceso Restringido', 'Tu perfil o licencia no tiene permiso para acceder a este módulo.', 'warning');
         return;
       }
       setActiveRouteState(route);
@@ -493,16 +737,37 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [allowedRoutes, notify]
   );
 
-  const isLicensed = state.settings.licenseType !== 'FREE_TRIAL';
-
   const todaySalesCount = useMemo(() => {
     const start = new Date();
     start.setHours(0, 0, 0, 0);
     return state.sales.filter((s) => s.timestamp >= start.getTime() && s.status !== 'DEVUELTA').length;
   }, [state.sales]);
 
-  const isProductLimitReached = !isLicensed && state.products.length >= state.settings.maxProductsLimit;
-  const isDailyInvoiceLimitReached = !isLicensed && todaySalesCount >= state.settings.maxDailyInvoicesLimit;
+  // Límite diario interoperable con Android: ventas + notas de entrega + presupuestos del día
+  const todayMovementsCount = useMemo(() => {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    const startMs = start.getTime();
+    const sCount = state.sales.filter((s) => s.timestamp >= startMs && s.status !== 'DEVUELTA').length;
+    const dnCount = state.deliveryNotes.filter((n) => n.timestamp >= startMs && n.status !== 'ANULADO').length;
+    const qCount = state.quotes.filter((q) => q.timestamp >= startMs && q.status !== 'ANULADO').length;
+    return sCount + dnCount + qCount;
+  }, [state.deliveryNotes, state.quotes, state.sales]);
+
+  const effectiveMaxProducts = accountLicense
+    ? accountLicense.unlimitedInventory
+      ? Number.MAX_SAFE_INTEGER
+      : accountLicense.customProductLimit
+    : state.settings.maxProductsLimit;
+
+  const effectiveMaxDailyInvoices = accountLicense
+    ? accountLicense.unlimitedDailyInvoices
+      ? Number.MAX_SAFE_INTEGER
+      : accountLicense.customDailyInvoiceLimit
+    : state.settings.maxDailyInvoicesLimit;
+
+  const isProductLimitReached = !isLicensed && state.products.length >= effectiveMaxProducts;
+  const isDailyInvoiceLimitReached = !isLicensed && todayMovementsCount >= effectiveMaxDailyInvoices;
 
   const lowStockProducts = useMemo(
     () => state.products.filter((p) => isLowStockTriggered(p, state.products)),
@@ -597,6 +862,14 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const login = useCallback(
     (username: string, pin: string) => {
+      if (licenseAccessState !== 'GRANTED') {
+        notify(
+          'Licencia Requerida',
+          'Primero debes iniciar sesión con una cuenta de Google que posea licencia activa.',
+          'error'
+        );
+        return false;
+      }
       const trimmedUser = username.trim();
       const trimmedPin = pin.trim();
       const norm = trimmedUser.toLowerCase().replace(/[\s_-]+/g, '');
@@ -646,7 +919,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notify('Bienvenido', `Sesión iniciada como ${found.username} (${found.role}).`, 'success');
       return true;
     },
-    [notify, state.users]
+    [licenseAccessState, notify, state.users]
   );
 
   const logout = useCallback(() => {
@@ -1852,6 +2125,88 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [currentUser?.role, importBackupJson, notify]);
 
+  const signInWithGoogleLicenseGate = useCallback(async () => {
+    setAuthGateError(null);
+    authGateReasonRef.current = null;
+    setIsVerifyingLicense(true);
+    try {
+      const { user, driveAccessToken } = await signInAdminWithGoogle();
+      setHasDriveToken(Boolean(driveAccessToken));
+      const isAdmDoc = await checkIsAdminDoc(user.uid);
+      const access = await verifyAccountLicenseAccess(user, isAdmDoc);
+
+      if (!access.allowed) {
+        const msg =
+          access.message ||
+          'Acceso rechazado: tu cuenta de Google no posee una licencia activa en SmartPOS286.';
+        authGateReasonRef.current = msg;
+        setAuthGateError(msg);
+        setLicenseAccessState('DENIED');
+        setAccountLicense(null);
+        setHasAdminDoc(false);
+        setState((prev) => (prev.currentUserId !== null ? { ...prev, currentUserId: null } : prev));
+        await signOutGoogleAccount().catch(() => null);
+        notify('Acceso Rechazado', msg, 'error');
+        return false;
+      }
+
+      if (!access.isAdmin) {
+        const devRes = await registerActiveDevice(user, access.license?.maxDevices);
+        if (!devRes.ok) {
+          const msg =
+            devRes.error ||
+            'Acceso rechazado: alcanzaste el límite máximo de dispositivos permitidos por tu licencia.';
+          authGateReasonRef.current = msg;
+          setAuthGateError(msg);
+          setLicenseAccessState('DENIED');
+          setAccountLicense(null);
+          setState((prev) => (prev.currentUserId !== null ? { ...prev, currentUserId: null } : prev));
+          await signOutGoogleAccount().catch(() => null);
+          notify('Acceso Rechazado', msg, 'error');
+          return false;
+        }
+      }
+
+      setHasAdminDoc(isAdmDoc);
+      setAccountLicense(access.license);
+      setLicenseAccessState('GRANTED');
+      setFirebaseConnected(true);
+      setFirebaseStatusText('Licencia verificada');
+      notify(
+        'Licencia Verificada',
+        access.isAdmin
+          ? `Bienvenido Administrador (${user.email}).`
+          : `Acceso autorizado (${access.license?.planLabel || access.license?.planCode}).`,
+        'success'
+      );
+      return true;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'No se pudo completar el inicio de sesión con Google.';
+      setAuthGateError(msg);
+      setLicenseAccessState('DENIED');
+      notify('Inicio de Sesión Fallido', msg, 'error');
+      return false;
+    } finally {
+      setIsVerifyingLicense(false);
+    }
+  }, [notify]);
+
+  const signOutGoogleLicenseGate = useCallback(async () => {
+    authGateReasonRef.current = null;
+    setAuthGateError(null);
+    await signOutGoogleAccount().catch(() => null);
+    clearCachedDriveAccessToken();
+    setFirebaseUser(null);
+    setHasDriveToken(false);
+    setAccountLicense(null);
+    setHasAdminDoc(false);
+    setLicenseAccessState('DENIED');
+    setState((prev) => ({ ...prev, currentUserId: null }));
+    setActiveRouteState('home');
+    setPosCart([]);
+    notify('Sesión Cerrada', 'Has cerrado la sesión de Google correctamente.', 'info');
+  }, [notify]);
+
   const loginWithGoogleAdmin = useCallback(async () => {
     if (currentUser?.role !== 'ADMIN') {
       notify('Acceso Restringido', 'Solo un perfil Administrador puede vincular Google y Firebase.', 'warning');
@@ -2202,10 +2557,266 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [currentUser?.role, firebaseUser, latestEncryptedBackupMeta?.id, notify]
   );
 
+  // Auto-check BCV rate on open and every 15 minutes (non-blocking offline)
+  useEffect(() => {
+    const checkBcvSilent = async () => {
+      try {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+        const res = await fetch('/api/bcv-rate');
+        if (!res.ok) return;
+        const data = (await res.json()) as { ok?: boolean; bcvRateUsd?: number };
+        if (data.ok && data.bcvRateUsd && data.bcvRateUsd > 0) {
+          setState((prev) => ({
+            ...prev,
+            settings: { ...prev.settings, bcvRate: round2(data.bcvRateUsd!) },
+          }));
+        }
+      } catch {
+        // silent offline tolerance
+      }
+    };
+    const initTimer = window.setTimeout(() => void checkBcvSilent(), 2500);
+    const interval = window.setInterval(() => void checkBcvSilent(), 15 * 60 * 1000);
+    return () => {
+      window.clearTimeout(initTimer);
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  // Auto-sync encrypted backup to Firestore: 15s initial delay + 20 min interval + 1.5s debounce
+  useEffect(() => {
+    if (!firebaseUser || currentUser?.role !== 'ADMIN') return;
+
+    const pushBackupSilent = async () => {
+      try {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+        const pkg = buildEncryptedPosBackupPackage(state, 2);
+        await syncEncryptedBackupToFirestore(firebaseUser, pkg, 'latest', {
+          deviceId: getOrCreateLocalDeviceId(),
+          deviceModel: getDeviceModelLabel(),
+        });
+      } catch {
+        // silent background sync
+      }
+    };
+
+    const debounceTimer = window.setTimeout(() => void pushBackupSilent(), 1500);
+    const initTimer = window.setTimeout(() => void pushBackupSilent(), 15_000);
+    const periodicTimer = window.setInterval(() => void pushBackupSilent(), 20 * 60 * 1000);
+
+    return () => {
+      window.clearTimeout(debounceTimer);
+      window.clearTimeout(initTimer);
+      window.clearInterval(periodicTimer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [firebaseUser, currentUser?.role, state.products.length, state.sales.length, state.customers.length, state.settings.bcvRate]);
+
+  const saveAccountLicenseAdmin = useCallback(
+    async (payload: Omit<AccountLicense, 'id' | 'createdAtMs' | 'updatedAtMs'>) => {
+      if (!firebaseUser || !isGlobalAdmin) {
+        notify('Sin Permiso', 'Solo el administrador global puede editar licencias cloud.', 'warning');
+        return false;
+      }
+      try {
+        await upsertAccountLicenseAsAdmin(firebaseUser.email || '', payload);
+        notify('Licencia Guardada', `Licencia para ${payload.email} actualizada en Firestore.`, 'success');
+        return true;
+      } catch (err) {
+        notify('Error Licencia', err instanceof Error ? err.message : 'No se pudo guardar la licencia.', 'error');
+        return false;
+      }
+    },
+    [firebaseUser, isGlobalAdmin, notify]
+  );
+
+  const deleteAccountLicenseAdmin = useCallback(
+    async (licId: string) => {
+      if (!firebaseUser || !isGlobalAdmin) return false;
+      try {
+        await deleteAccountLicenseAsAdmin(licId);
+        notify('Licencia Eliminada', 'Registro removido de account_licenses.', 'info');
+        return true;
+      } catch (err) {
+        notify('Error Eliminando', err instanceof Error ? err.message : 'Error al eliminar licencia.', 'error');
+        return false;
+      }
+    },
+    [firebaseUser, isGlobalAdmin, notify]
+  );
+
+  const unlinkDevice = useCallback(
+    async (deviceId: string) => {
+      if (!firebaseUser) return false;
+      try {
+        await removeDeviceRecord(firebaseUser.uid, deviceId);
+        notify('Dispositivo Desvinculado', `Terminal ${deviceId} removido.`, 'info');
+        return true;
+      } catch (err) {
+        notify('Error', err instanceof Error ? err.message : 'No se pudo desvincular el dispositivo.', 'error');
+        return false;
+      }
+    },
+    [firebaseUser, notify]
+  );
+
+  const createOrder = useCallback(
+    async (input: {
+      origin: OrderOrigin;
+      customerName: string;
+      customerDocument: string;
+      customerPhone: string;
+      notes: string;
+      items: Array<{
+        productId: number;
+        productName: string;
+        quantity: number;
+        priceUsd: number;
+        isTaxExempt: boolean;
+      }>;
+    }) => {
+      if (input.items.length === 0) return false;
+      const now = Date.now();
+      const rate = state.settings.bcvRate > 0 ? state.settings.bcvRate : 1;
+      const orderNum = String(orders.length + 1).padStart(4, '0');
+      const totalUsd = round2(input.items.reduce((s, it) => s + it.priceUsd * it.quantity, 0));
+      const oCloudId = orderDocId(orderNum, now);
+
+      const newOrder: Order = {
+        id: nextId(orders),
+        cloudId: oCloudId,
+        orderNumber: orderNum,
+        origin: input.origin,
+        status: 'PENDIENTE',
+        paymentStatus: 'POR_COBRAR',
+        customerName: input.customerName,
+        customerDocument: input.customerDocument,
+        customerPhone: input.customerPhone,
+        notes: input.notes,
+        rateBcv: rate,
+        totalUsd,
+        totalBs: round2(totalUsd * rate),
+        cashierName: currentUser?.username || 'Sistema',
+        deviceId: getOrCreateLocalDeviceId(),
+        createdAtMs: now,
+      };
+      const newItems: OrderItem[] = input.items.map((it, idx) => ({
+        id: Date.now() + idx,
+        cloudId: `${oCloudId}_${idx}`,
+        orderId: newOrder.id,
+        orderCloudId: oCloudId,
+        productId: it.productId,
+        productName: it.productName,
+        quantity: it.quantity,
+        priceUsd: it.priceUsd,
+        isTaxExempt: it.isTaxExempt,
+      }));
+
+      setOrders((prev) => [newOrder, ...prev]);
+      setOrderItems((prev) => [...prev, ...newItems]);
+
+      if (firebaseUser) {
+        try {
+          await recordOrderAtomically(firebaseUser.uid, newOrder, newItems, state.products);
+        } catch (err) {
+          notify('Pedido Guardado Localmente', `Sin sincronizar con Firestore: ${err instanceof Error ? err.message : 'red'}`, 'warning');
+          return true;
+        }
+      }
+      notify('Pedido Emitido', `Pedido #${newOrder.orderNumber} creado sin descontar stock.`, 'success');
+      return true;
+    },
+    [currentUser?.username, firebaseUser, notify, orders, state.products, state.settings.bcvRate]
+  );
+
+  const transitionOrderStatus = useCallback(
+    async (
+      order: Order,
+      patch: { status?: OrderStatus; paymentStatus?: OrderPaymentStatus; notes?: string }
+    ) => {
+      if (firebaseUser && order.cloudId) {
+        try {
+          const res = await updateOrderStatusAtomically(firebaseUser.uid, order.cloudId, patch);
+          if (!res.ok) {
+            notify('Transición Inválida', res.error || 'No se pudo actualizar el pedido.', 'warning');
+            return false;
+          }
+        } catch (err) {
+          notify('Error Firestore', err instanceof Error ? err.message : 'No se pudo actualizar el pedido.', 'error');
+          return false;
+        }
+      }
+      setOrders((prev) =>
+        prev.map((o) =>
+          (order.cloudId && o.cloudId === order.cloudId) || o.id === order.id
+            ? {
+                ...o,
+                status: patch.status ?? o.status,
+                paymentStatus: patch.paymentStatus ?? o.paymentStatus,
+                notes: patch.notes ?? o.notes,
+                updatedAtMs: Date.now(),
+              }
+            : o
+        )
+      );
+      if (patch.status === 'ENTREGADO') {
+        playOrderReadyChime();
+      }
+      notify('Pedido Actualizado', `Pedido #${order.orderNumber} actualizado.`, 'success');
+      return true;
+    },
+    [firebaseUser, notify, playOrderReadyChime]
+  );
+
+  const collectOrderIntoPos = useCallback(
+    async (order: Order) => {
+      const items = orderItems.filter(
+        (i) => (order.cloudId && i.orderCloudId === order.cloudId) || (order.id > 0 && i.orderId === order.id)
+      );
+      const cart: CartItem[] = [];
+      for (const it of items) {
+        const prod =
+          state.products.find((p) => p.id === it.productId) ||
+          state.products.find((p) => p.name.toLowerCase() === it.productName.toLowerCase());
+        if (prod) {
+          cart.push({
+            product: prod,
+            quantity: it.quantity,
+            customPriceUsd: Math.abs(it.priceUsd - prod.priceUsd) > 0.009 ? it.priceUsd : undefined,
+          });
+        }
+      }
+      if (cart.length === 0) {
+        notify('Sin Productos', 'No se encontraron los artículos del pedido en el inventario local.', 'warning');
+        return;
+      }
+      setPosCart(cart);
+      await transitionOrderStatus(order, { paymentStatus: 'COBRADO' });
+      setActiveRouteState('pos');
+      notify('Pedido Cargado en Caja', `Pedido #${order.orderNumber} listo para cobrar en POS.`, 'success');
+    },
+    [notify, orderItems, state.products, transitionOrderStatus]
+  );
+
   const sendAssistantMessage = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
       if (!text) return;
+
+      const gate = evaluateAssistantGate({ user: currentUser, license: accountLicense });
+      if (!gate.allowed && !gate.useLocalFallback) {
+        setAssistantMessages((prev) => [
+          ...prev,
+          { id: `u-${Date.now()}`, role: 'user', text, timestamp: Date.now() },
+          {
+            id: `a-${Date.now() + 1}`,
+            role: 'assistant',
+            text: gate.reason || 'El asistente Oli no está disponible para tu plan o perfil actual.',
+            timestamp: Date.now(),
+          },
+        ]);
+        return;
+      }
 
       const userMsg: AssistantMessage = {
         id: `u-${Date.now()}`,
@@ -2214,6 +2825,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         timestamp: Date.now(),
       };
       setAssistantMessages((prev) => [...prev, userMsg]);
+      recordAssistantTurnUsage(0);
 
       const lower = text.toLowerCase();
 
@@ -2288,6 +2900,19 @@ Top productos con menor stock: ${lowStockProducts
         .map((p) => `${p.name} (${p.stock})`)
         .join(', ') || 'Ninguno'}`;
 
+      if (gate.useLocalFallback || gate.effectiveMode === 'LOCAL') {
+        setAssistantMessages((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            role: 'assistant',
+            text: `${gate.reason ? `${gate.reason}\n\n` : ''}**Modo Local Oli:**\n${businessContext}`,
+            timestamp: Date.now(),
+          },
+        ]);
+        return;
+      }
+
       setIsAssistantLoading(true);
       try {
         const res = await fetch('/api/gemini/chat', {
@@ -2297,6 +2922,7 @@ Top productos con menor stock: ${lowStockProducts
             message: text,
             history: assistantMessages.slice(-8).map((m) => ({ role: m.role, text: m.text })),
             businessContext,
+            allowWebSearch: gate.webSearchAllowed,
           }),
         });
 
@@ -2365,7 +2991,17 @@ Top productos con menor stock: ${lowStockProducts
         setIsAssistantLoading(false);
       }
     },
-    [assistantMessages, lowStockProducts, state.customers.length, state.expenses.length, state.products.length, state.sales, state.settings]
+    [
+      accountLicense,
+      assistantMessages,
+      currentUser,
+      lowStockProducts,
+      state.customers.length,
+      state.expenses.length,
+      state.products.length,
+      state.sales,
+      state.settings,
+    ]
   );
 
   const executeAssistantAction = useCallback(
@@ -2544,6 +3180,25 @@ Top productos con menor stock: ${lowStockProducts
     syncCajaPosToDriveNow,
     restoreCajaPosFromDrive,
     refreshDriveFileMeta,
+    licenseAccessState,
+    isVerifyingLicense,
+    authGateError,
+    signInWithGoogleLicenseGate,
+    signOutGoogleLicenseGate,
+    accountLicense,
+    isGlobalAdmin,
+    adminLicensesList,
+    saveAccountLicenseAdmin,
+    deleteAccountLicenseAdmin,
+    devices,
+    unlinkDevice,
+    catalogStateIndex,
+    orders,
+    orderItems,
+    createOrder,
+    transitionOrderStatus,
+    collectOrderIntoPos,
+    todayMovementsCount,
     assistantMessages,
     isAssistantLoading,
     sendAssistantMessage,

@@ -3,10 +3,12 @@ export type MainModuleGroupId = 'VENTAS' | 'ADMINISTRATIVO' | 'INFO_GENERAL' | '
 export type AppRoute =
   | 'home'
   | 'pos'
+  | 'orders'
   | 'quotes'
   | 'delivery_notes'
   | 'invoices'
   | 'inventory'
+  | 'smartlist'
   | 'withholdings'
   | 'suppliers'
   | 'customers'
@@ -18,7 +20,25 @@ export type AppRoute =
   | 'users'
   | 'settings';
 
-export type UserRole = 'ADMIN' | 'SUPERVISOR' | 'CASHIER';
+export type UserRole = 'ADMIN' | 'ADMINISTRADOR' | 'SUPERVISOR' | 'CASHIER' | 'CAJERO' | 'ORDERS';
+
+export type AssistantLevel = 'NONE' | 'LOCAL' | 'TEXT' | 'LIVE';
+
+export type AssistantMode = 'OFF' | 'LOCAL' | 'TEXT' | 'LIVE';
+
+export type AssistantExhaustedPolicy = 'LOCAL' | 'BLOCK';
+
+export type LicenseStatus = 'ACTIVE' | 'EXPIRED' | 'DISABLED' | 'LIMITED';
+
+export type LicensePlanCode =
+  | 'NONE'
+  | '1_MONTH'
+  | '3_MONTHS'
+  | '6_MONTHS'
+  | '1_YEAR'
+  | '5_YEARS'
+  | 'LIFETIME'
+  | 'CUSTOM';
 
 export interface ComboComponent {
   productId: number;
@@ -281,6 +301,18 @@ export interface User {
   avatarUrl: string;
   canEarnCommission: boolean;
   allowedModules: string;
+  assistantLevel?: AssistantLevel;
+  cloudId?: string;
+}
+
+export interface ImprentaDigitalConfig {
+  enabled: boolean;
+  baseUrl: string;
+  usuario: string;
+  clave: string;
+  serie: string;
+  ambiente: 'DEMO' | 'PROD';
+  ultimoNumeroEmitido?: string;
 }
 
 export interface StoreSettings {
@@ -307,6 +339,134 @@ export interface StoreSettings {
   maxTrialDays: number;
   licenseExpiresAt: string;
   licensedClientEmail: string;
+  // Android parity license/module fields
+  isUnlimitedInventory?: boolean;
+  isUnlimitedDailyInvoices?: boolean;
+  isFullTimeLicense?: boolean;
+  hasUsedTrialCode12345678?: boolean;
+  licenseStatus?: LicenseStatus;
+  licenseExpiryTimestamp?: number;
+  licenseActivatedAt?: number;
+  licenseAdminUser?: string;
+  licenseGoogleAccount?: string;
+  maxDevices?: number;
+  ordersEnabled?: boolean;
+  ordersLabel?: string;
+  ordersRoles?: string;
+  catalogEnabled?: boolean;
+  catalogLabel?: string;
+  catalogRoles?: string;
+  assistantMode?: AssistantMode;
+  assistantWebSearch?: boolean;
+  assistantDailyTurns?: number;
+  assistantDailyLiveMinutes?: number;
+  assistantTurnsPerMinute?: number;
+  assistantRoles?: string;
+  assistantWhenExhausted?: AssistantExhaustedPolicy;
+  imprentaDigital?: ImprentaDigitalConfig;
+}
+
+export type OrderOrigin = 'CAJA' | 'CATALOGO' | 'MANUAL';
+export type OrderStatus = 'PENDIENTE' | 'EN_REVISION' | 'ENTREGADO' | 'CANCELADO';
+export type OrderPaymentStatus = 'POR_COBRAR' | 'COBRADO';
+
+export interface Order {
+  id: number;
+  cloudId?: string;
+  orderNumber: string;
+  origin: OrderOrigin;
+  status: OrderStatus;
+  paymentStatus: OrderPaymentStatus;
+  customerName: string;
+  customerDocument: string;
+  customerPhone: string;
+  notes: string;
+  rateBcv: number;
+  totalUsd: number;
+  totalBs: number;
+  cashierName: string;
+  deviceId?: string;
+  createdAtMs: number;
+  updatedAtMs?: number;
+  readyNotifiedAtMs?: number;
+  linkedSaleId?: number;
+}
+
+export interface OrderItem {
+  id: number;
+  cloudId?: string;
+  orderId: number;
+  orderCloudId?: string;
+  productId: number;
+  productCloudId?: string;
+  productName: string;
+  quantity: number;
+  priceUsd: number;
+  isTaxExempt: boolean;
+}
+
+export interface AccountLicense {
+  id: string;
+  email: string;
+  ownerUid: string;
+  active: boolean;
+  status: LicenseStatus;
+  planCode: LicensePlanCode;
+  planLabel: string;
+  durationMonths: number;
+  activatedAtMs: number;
+  expiryTimestampMs: number;
+  unlimitedInventory: boolean;
+  customProductLimit: number;
+  unlimitedDailyInvoices: boolean;
+  customDailyInvoiceLimit: number;
+  maxDevices?: number;
+  fullTime: boolean;
+  notes: string;
+  updatedByEmail: string;
+  assistantMode: AssistantMode;
+  assistantWebSearch: boolean;
+  assistantDailyTurns: number;
+  assistantDailyLiveMinutes: number;
+  assistantTurnsPerMinute: number;
+  assistantRoles: string;
+  assistantWhenExhausted: AssistantExhaustedPolicy;
+  ordersEnabled: boolean;
+  ordersLabel: string;
+  ordersRoles: string;
+  // Optional SmartList286 fields (null/absent = disabled)
+  catalogEnabled?: boolean | null;
+  catalogLabel?: string | null;
+  catalogRoles?: string | null;
+  createdAtMs?: number;
+  updatedAtMs?: number;
+}
+
+export interface CatalogStateEntry {
+  /** Publicado */
+  p: boolean;
+  /** Epoch segundos última actualización */
+  f: number;
+  /** Orden / secuencia */
+  s: number;
+}
+
+/**
+ * Índice compacto en /users/{uid}/catalog/state — SIN fotos, SIN URLs, SIN base64, SIN precios Bs, SIN stock.
+ */
+export interface CatalogStateIndex {
+  v: number;
+  slug: string;
+  negocioId: string;
+  pub: Record<string, CatalogStateEntry>;
+}
+
+export interface DeviceRecord {
+  id: string;
+  userId: string;
+  deviceModel: string;
+  googleEmail: string;
+  lastActiveAtMs: number;
 }
 
 export interface AssistantAction {

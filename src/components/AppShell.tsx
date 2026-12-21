@@ -3,10 +3,12 @@ import {
   AlertTriangle,
   BarChart3,
   Bot,
+  ClipboardList,
   CreditCard,
   FileCheck2,
   FileSpreadsheet,
   FileText,
+  Globe,
   Home,
   Info,
   LayoutDashboard,
@@ -35,10 +37,12 @@ import { SuperuserMasterModal } from './SuperuserMasterModal';
 const ROUTE_ICONS: Record<AppRoute, React.ComponentType<{ className?: string }>> = {
   home: Home,
   pos: ShoppingCart,
+  orders: ClipboardList,
   quotes: FileSpreadsheet,
   delivery_notes: FileText,
   invoices: Receipt,
   inventory: Package,
+  smartlist: Globe,
   withholdings: FileCheck2,
   suppliers: Truck,
   customers: Users,
@@ -70,6 +74,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     setIsDebtsOpen,
     setIsAlertsOpen,
     logout,
+    isGlobalAdmin,
   } = usePos();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -350,7 +355,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <Info className="h-4 w-4" />
             </button>
 
-            {isSuperUser(currentUser) && (
+            {(isSuperUser(currentUser) || isGlobalAdmin) && (
               <button
                 type="button"
                 onClick={() => setSuperUserModalOpen(true)}

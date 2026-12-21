@@ -12,7 +12,8 @@ import type {
   StoreSettings,
   Supplier,
 } from '../types/models';
-import { formatDateOnly, formatDateTime, formatQty, round2 } from './currencyMath';
+import { normalizeVenezuelanPhone } from './canonicalIds';
+import { formatDateOnly, formatDateTime, formatDateTimeWithSeconds, formatQty, round2 } from './currencyMath';
 
 function csvCell(v: string | number): string {
   const s = String(v ?? '');
@@ -458,25 +459,37 @@ export function renderSaleTicketCanvas(params: {
 export function buildWhatsAppUrlForSale(settings: StoreSettings, sale: Sale, items: SaleItem[], phone?: string): string {
   const rate = sale.rateBcv > 0.001 ? sale.rateBcv : 1;
   const totalBs = sale.totalBs > 0 ? sale.totalBs : sale.totalUsd * rate;
+  const payments: string[] = [];
+  if (sale.paymentCashUsd > 0.001) payments.push(`Efectivo USD: $${sale.paymentCashUsd.toFixed(2)}`);
+  if (sale.paymentMobileBs > 0.001) payments.push(`Pago Móvil: Bs. ${sale.paymentMobileBs.toFixed(2)}`);
+  if (sale.paymentCardBs > 0.001) payments.push(`Punto/Tarjeta: Bs. ${sale.paymentCardBs.toFixed(2)}`);
+  if (sale.paymentCasheaUsd > 0.001) payments.push(`Cashea: $${sale.paymentCasheaUsd.toFixed(2)}`);
+  if (sale.paymentCreditUsd > 0.001) payments.push(`Crédito: $${sale.paymentCreditUsd.toFixed(2)}`);
+
   const lines = [
     `*${settings.storeName || 'SmartPOS286'}*`,
     `RIF: ${settings.storeRif}`,
     `Comprobante N° #${sale.id}`,
     sale.status === 'DEVUELTA' ? `*ESTADO: DEVOLUCIÓN EMITIDA*` : '',
     sale.status === 'DEVUELTA' && sale.returnReason ? `Motivo devolución: ${sale.returnReason}` : '',
-    `Fecha: ${formatDateTime(sale.timestamp)}`,
+    `Emisión: ${formatDateTimeWithSeconds(sale.timestamp)}`,
+    sale.creditDueDate > 0 ? `Vencimiento: ${formatDateOnly(sale.creditDueDate)}` : '',
     `Cliente: ${sale.customerName} (${sale.customerDocument})`,
+    `Tasa BCV: Bs. ${rate.toFixed(2)}`,
     '',
-    ...items.map((it) => `• ${formatQty(it.quantity)}x ${it.productName}: Bs. ${(it.priceUsd * rate * it.quantity).toFixed(2)}`),
+    ...items.map((it) => `• ${formatQty(it.quantity)}x ${it.productName}${it.isTaxExempt ? ' (E)' : ''}: Bs. ${(it.priceUsd * rate * it.quantity).toFixed(2)}`),
     '',
+    `Base Imponible G: Bs. ${(sale.baseTaxableUsd * rate).toFixed(2)}`,
+    sale.baseExemptUsd > 0.001 ? `Exento (E): Bs. ${(sale.baseExemptUsd * rate).toFixed(2)}` : '',
     `IVA (16%): Bs. ${(sale.ivaUsd * rate).toFixed(2)}`,
-    sale.igtfUsd > 0.001 ? `IGTF (3%): Bs. ${(sale.igtfUsd * rate).toFixed(2)}` : '',
+    sale.igtfUsd > 0.001 ? `IGTF (3%): Bs. ${(sale.igtfBs || sale.igtfUsd * rate).toFixed(2)}` : '',
     `*TOTAL: Bs. ${totalBs.toFixed(2)}* ($${sale.totalUsd.toFixed(2)} USD)`,
+    payments.length > 0 ? `Métodos de pago: ${payments.join(' | ')}` : '',
     '',
-    'Documento no válido como factura fiscal.',
+    settings.isFiscalMode ? 'Factura Fiscal Electrónica' : 'Documento no válido como factura fiscal.',
   ].filter(Boolean);
 
-  const cleanPhone = (phone || '').replace(/\D/g, '');
+  const cleanPhone = normalizeVenezuelanPhone(phone);
   const encoded = encodeURIComponent(lines.join('\n'));
   return cleanPhone ? `https://wa.me/${cleanPhone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
 }
@@ -485,8 +498,10 @@ export function buildWhatsAppUrlForQuote(settings: StoreSettings, quote: Quote, 
   const lines = [
     `*PRESUPUESTO ${quote.quoteNumber}*`,
     `*${settings.storeName || 'SmartPOS286'}*`,
+    `Emisión: ${formatDateTimeWithSeconds(quote.timestamp)}`,
     `Cliente: ${quote.customerName} (${quote.customerDocument})`,
     `Válido hasta: ${formatDateOnly(quote.validUntil)}`,
+    `Tasa BCV: Bs. ${(quote.rateBcv || 1).toFixed(2)}`,
     '',
     ...items.map((it) => `• ${formatQty(it.quantity)}x ${it.productName}: $${(it.priceUsd * it.quantity).toFixed(2)}`),
     '',
@@ -494,18 +509,24 @@ export function buildWhatsAppUrlForQuote(settings: StoreSettings, quote: Quote, 
     quote.notesOrConditions ? `Condiciones: ${quote.notesOrConditions}` : '',
   ].filter(Boolean);
 
-  const cleanPhone = (quote.customerPhone || '').replace(/\D/g, '');
+  const cleanPhone = normalizeVenezuelanPhone(quote.customerPhone);
   const encoded = encodeURIComponent(lines.join('\n'));
   return cleanPhone ? `https://wa.me/${cleanPhone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
 }
 
-export function buildWhatsAppUrlForDeliveryNote(settings: StoreSettings, note: DeliveryNote, items: DeliveryNoteItem[]): string {
+export function buildWhatsAppUrlForDeliveryNote(
+  settings: StoreSettings,
+  note: DeliveryNote,
+  items: DeliveryNoteItem[],
+  phone?: string
+): string {
   const useBs = note.displayCurrency === 'BS';
   const rate = note.rateBcv > 0 ? note.rateBcv : 1;
   const lines = [
     `*NOTA DE ENTREGA ${note.noteNumber}*`,
     `NO VÁLIDO PARA CRÉDITO FISCAL`,
     `*${settings.storeName || 'SmartPOS286'}*`,
+    `Emisión: ${formatDateTimeWithSeconds(note.timestamp)}`,
     `Cliente: ${note.customerName} (${note.customerDocument})`,
     note.recipientName ? `Recibe: ${note.recipientName}` : '',
     '',
@@ -519,5 +540,7 @@ export function buildWhatsAppUrlForDeliveryNote(settings: StoreSettings, note: D
       : `*TOTAL NOTA: $${note.totalEstimatedUsd.toFixed(2)} USD*`,
   ].filter(Boolean);
 
-  return `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
+  const cleanPhone = normalizeVenezuelanPhone(phone);
+  const encoded = encodeURIComponent(lines.join('\n'));
+  return cleanPhone ? `https://wa.me/${cleanPhone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
 }
