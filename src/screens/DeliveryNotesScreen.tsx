@@ -24,6 +24,7 @@ export const DeliveryNotesScreen: React.FC = () => {
   const [recipientName, setRecipientName] = useState('');
   const [observation, setObservation] = useState('Despacho de mercancía sin factura fiscal');
   const [displayCurrency, setDisplayCurrency] = useState<'USD' | 'BS'>('USD');
+  const [isEmitting, setIsEmitting] = useState(false);
   const [printDoc, setPrintDoc] = useState<PrintableDocument | null>(null);
 
   const selectedCustomer = state.customers.find((c) => c.id === selectedCustomerId) ?? state.customers[0];
@@ -37,18 +38,24 @@ export const DeliveryNotesScreen: React.FC = () => {
       p.code.toLowerCase().includes(search.toLowerCase())
   );
 
-  const handleEmit = () => {
-    const result = processDeliveryNote({
-      customerName: selectedCustomer?.name || 'Cliente General',
-      customerDocument: selectedCustomer?.documentId || 'V-00000000',
-      recipientName,
-      reasonOrObservation: observation,
-      displayCurrency,
-    });
-    if (result) {
-      setPrintDoc({ type: 'delivery', note: result.note, items: result.items });
-      setTab('historial');
-      setRecipientName('');
+  const handleEmit = async () => {
+    if (isEmitting) return;
+    setIsEmitting(true);
+    try {
+      const result = await processDeliveryNote({
+        customerName: selectedCustomer?.name || 'Cliente General',
+        customerDocument: selectedCustomer?.documentId || 'V-00000000',
+        recipientName,
+        reasonOrObservation: observation,
+        displayCurrency,
+      });
+      if (result) {
+        setPrintDoc({ type: 'delivery', note: result.note, items: result.items });
+        setTab('historial');
+        setRecipientName('');
+      }
+    } finally {
+      setIsEmitting(false);
     }
   };
 
@@ -269,11 +276,11 @@ export const DeliveryNotesScreen: React.FC = () => {
               )}
               <button
                 type="button"
-                disabled={deliveryCart.length === 0}
-                onClick={handleEmit}
+                disabled={deliveryCart.length === 0 || isEmitting}
+                onClick={() => void handleEmit()}
                 className="min-h-[42px] flex-1 rounded-xl bg-sky-600 py-2.5 text-xs font-extrabold text-white hover:bg-sky-700 disabled:opacity-50"
               >
-                Emitir Nota y Descontar Stock
+                {isEmitting ? 'Verificando stock en Supabase...' : 'Emitir Nota y Descontar Stock'}
               </button>
             </div>
           </div>

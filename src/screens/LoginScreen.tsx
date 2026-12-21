@@ -31,11 +31,9 @@ export const LoginScreen: React.FC = () => {
     isVerifyingLicense,
     authGateError,
     signInWithSupabaseLicenseGate,
-    signUpWithSupabaseLicenseGate,
     signOutGoogleLicenseGate,
   } = usePos();
 
-  const [authMode, setAuthMode] = useState<'SIGN_IN' | 'SIGN_UP'>('SIGN_IN');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -50,11 +48,7 @@ export const LoginScreen: React.FC = () => {
 
   const handleSubmitSupabaseAuth = (e: React.FormEvent) => {
     e.preventDefault();
-    if (authMode === 'SIGN_UP') {
-      void signUpWithSupabaseLicenseGate(email, password);
-    } else {
-      void signInWithSupabaseLicenseGate(email, password);
-    }
+    void signInWithSupabaseLicenseGate(email, password);
   };
 
   const handleSubmitPin = (e: React.FormEvent) => {
@@ -109,7 +103,11 @@ export const LoginScreen: React.FC = () => {
           </p>
           <div className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1 text-[11px] font-semibold text-white/90">
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-300" />
-            <span>{isLicenseVerified ? state.settings.storeName : 'Acceso protegido con licencia'}</span>
+            <span>
+              {isLicenseVerified
+                ? state.settings.storeName.trim() || 'Configuración inicial requerida'
+                : 'Acceso protegido con licencia'}
+            </span>
           </div>
         </div>
 
@@ -118,7 +116,7 @@ export const LoginScreen: React.FC = () => {
           <form onSubmit={handleSubmitSupabaseAuth} className="space-y-4 p-6">
             <div className="space-y-1 text-center">
               <h2 className="text-base font-extrabold text-slate-900 dark:text-slate-100">
-                {authMode === 'SIGN_IN' ? 'Inicio de Sesión con Supabase' : 'Crear Cuenta en Supabase'}
+                Inicio de Sesión con Supabase
               </h2>
               <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-300">
                 Ingresa con tu correo autorizado. Validaremos automáticamente tu licencia en Supabase antes de permitir el acceso.
@@ -169,7 +167,7 @@ export const LoginScreen: React.FC = () => {
                   onChange={(e) => setPassword(e.target.value)}
                   required
                   minLength={6}
-                  autoComplete={authMode === 'SIGN_IN' ? 'current-password' : 'new-password'}
+                  autoComplete="current-password"
                   placeholder="Mínimo 6 caracteres"
                   className="w-full rounded-xl border border-slate-300 bg-slate-50 py-2.5 pl-10 pr-10 text-sm font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
                 />
@@ -194,21 +192,9 @@ export const LoginScreen: React.FC = () => {
                   <span>Verificando licencia...</span>
                 </>
               ) : (
-                <span>{authMode === 'SIGN_IN' ? 'Iniciar Sesión con Supabase' : 'Registrar Cuenta'}</span>
+                <span>Iniciar Sesión con Supabase</span>
               )}
             </button>
-
-            <div className="text-center">
-              <button
-                type="button"
-                onClick={() => setAuthMode((m) => (m === 'SIGN_IN' ? 'SIGN_UP' : 'SIGN_IN'))}
-                className="text-xs font-bold text-indigo-600 hover:underline dark:text-sky-400"
-              >
-                {authMode === 'SIGN_IN'
-                  ? '¿No tienes cuenta? Solicitar registro'
-                  : '¿Ya tienes cuenta? Iniciar sesión'}
-              </button>
-            </div>
 
             <p className="text-center text-[11px] text-slate-400 dark:text-slate-400">
               Si tu cuenta no tiene una licencia activa, el sistema rechazará el inicio de sesión automáticamente.

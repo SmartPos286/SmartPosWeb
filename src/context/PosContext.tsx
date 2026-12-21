@@ -60,10 +60,14 @@ import {
   checkIsAdminDoc,
   deleteAccountLicenseAsAdmin,
   deleteEncryptedBackupFromSupabase as deleteEncryptedBackupFromFirestore,
+  deletePosUserFromSupabase,
   deleteWorkspaceBackupFromSupabase as deleteWorkspaceBackupFromFirebase,
+  DuplicateSupabaseProductError,
   evaluateLicenseAccess,
+  fetchCompanyProfileFromSupabase,
   fetchLatestEncryptedBackupFromSupabase as fetchLatestEncryptedBackupFromFirestore,
   fetchWorkspaceSummaryFromSupabase as fetchWorkspaceSummaryFromFirebase,
+  InsufficientSupabaseStockError,
   invoiceDeliveryNoteAtomically,
   listEncryptedBackupsFromSupabase as listEncryptedBackupsFromFirestore,
   listWorkspaceBackupsFromSupabase as listWorkspaceBackupsFromFirebase,
@@ -71,10 +75,12 @@ import {
   recordDeliveryNoteAtomically,
   recordOrderAtomically,
   recordSaleAtomically,
+  refreshProductsFromSupabase,
   registerActiveDevice,
   removeDeviceRecord,
   restoreWorkspaceFromSupabase as restoreWorkspaceFromFirebase,
   sanitizeInstanceId,
+  seedProductsIfMissingInSupabase,
   signInWithSupabaseEmail,
   signOutSupabase as signOutGoogleAccount,
   signUpWithSupabaseEmail,
@@ -87,8 +93,11 @@ import {
   updateOrderStatusAtomically,
   updateSaleCreditOrWithholdingCloud,
   upsertAccountLicenseAsAdmin,
+  upsertCompanyProfileToSupabase,
+  upsertPosUserToSupabase,
   verifyAccountLicenseAccess,
   type CloudBackupInstanceMeta,
+  type CloudCompanyProfile,
   type CloudWorkspaceSummary,
   type DirectEncryptedBackupDoc,
   type DirectEncryptedBackupMeta,
@@ -120,8 +129,16 @@ import {
 } from '../utils/googleDriveBackup';
 import { exportDatabaseToSql, importDatabaseFromSql } from '../utils/sqlBackup';
 
-const STORAGE_KEY = 'smartpos286_store_v1';
-const PENDING_CLOUD_SALES_KEY = 'smartpos286_pending_cloud_sales_v1';
+const STORAGE_KEY_PREFIX = 'smartpos286_store_v1_';
+const PENDING_CLOUD_SALES_KEY_PREFIX = 'smartpos286_pending_cloud_sales_v1_';
+
+function getStorageKey(uid?: string | null): string {
+  return uid ? `${STORAGE_KEY_PREFIX}${uid}` : '';
+}
+
+function getPendingCloudSalesKey(uid?: string | null): string {
+  return uid ? `${PENDING_CLOUD_SALES_KEY_PREFIX}${uid}` : '';
+}
 
 interface PendingCloudSale {
   cloudId: string;
@@ -130,9 +147,11 @@ interface PendingCloudSale {
   productsSnapshot: Product[];
 }
 
-function loadPendingCloudSales(): PendingCloudSale[] {
+function loadPendingCloudSales(uid?: string | null): PendingCloudSale[] {
+  const key = getPendingCloudSalesKey(uid);
+  if (!key) return [];
   try {
-    const raw = localStorage.getItem(PENDING_CLOUD_SALES_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as PendingCloudSale[]) : [];
@@ -141,9 +160,11 @@ function loadPendingCloudSales(): PendingCloudSale[] {
   }
 }
 
-function savePendingCloudSales(list: PendingCloudSale[]): void {
+function savePendingCloudSales(uid: string | null | undefined, list: PendingCloudSale[]): void {
+  const key = getPendingCloudSalesKey(uid);
+  if (!key) return;
   try {
-    localStorage.setItem(PENDING_CLOUD_SALES_KEY, JSON.stringify(list));
+    localStorage.setItem(key, JSON.stringify(list));
   } catch {
     // ignore quota errors
   }
@@ -170,41 +191,12 @@ interface PersistedState {
   currentUserId: number | null;
 }
 
-function loadInitialState(): PersistedState {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<PersistedState>;
-      const rawUsers: User[] = Array.isArray(parsed.users) ? parsed.users : SEED_USERS;
-      return {
-        settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
-        users: rawUsers,
-        products: Array.isArray(parsed.products) ? parsed.products : SEED_PRODUCTS,
-        customers: Array.isArray(parsed.customers) && parsed.customers.length > 0 ? parsed.customers : SEED_CUSTOMERS,
-        sales: Array.isArray(parsed.sales) ? parsed.sales : [],
-        saleItems: Array.isArray(parsed.saleItems) ? parsed.saleItems : [],
-        quotes: Array.isArray(parsed.quotes) ? parsed.quotes : [],
-        quoteItems: Array.isArray(parsed.quoteItems) ? parsed.quoteItems : [],
-        deliveryNotes: Array.isArray(parsed.deliveryNotes) ? parsed.deliveryNotes : [],
-        deliveryNoteItems: Array.isArray(parsed.deliveryNoteItems) ? parsed.deliveryNoteItems : [],
-        heldSales: Array.isArray(parsed.heldSales) ? parsed.heldSales : [],
-        heldSaleItems: Array.isArray(parsed.heldSaleItems) ? parsed.heldSaleItems : [],
-        suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : SEED_SUPPLIERS,
-        purchaseInvoices: Array.isArray(parsed.purchaseInvoices) ? parsed.purchaseInvoices : [],
-        expenses: Array.isArray(parsed.expenses) ? parsed.expenses : SEED_EXPENSES,
-        casheaSettlements: Array.isArray(parsed.casheaSettlements) ? parsed.casheaSettlements : [],
-        posTerminalRecords: Array.isArray(parsed.posTerminalRecords) ? parsed.posTerminalRecords : [],
-        currentUserId: typeof parsed.currentUserId === 'number' ? parsed.currentUserId : null,
-      };
-    }
-  } catch {
-    // ignore storage parse error
-  }
+function createBlankState(): PersistedState {
   return {
-    settings: DEFAULT_SETTINGS,
-    users: SEED_USERS,
-    products: SEED_PRODUCTS,
-    customers: SEED_CUSTOMERS,
+    settings: { ...DEFAULT_SETTINGS },
+    users: [...SEED_USERS],
+    products: [...SEED_PRODUCTS],
+    customers: [...SEED_CUSTOMERS],
     sales: [],
     saleItems: [],
     quotes: [],
@@ -213,13 +205,48 @@ function loadInitialState(): PersistedState {
     deliveryNoteItems: [],
     heldSales: [],
     heldSaleItems: [],
-    suppliers: SEED_SUPPLIERS,
+    suppliers: [...SEED_SUPPLIERS],
     purchaseInvoices: [],
-    expenses: SEED_EXPENSES,
+    expenses: [...SEED_EXPENSES],
     casheaSettlements: [],
     posTerminalRecords: [],
     currentUserId: null,
   };
+}
+
+function loadInitialState(uid?: string | null): PersistedState {
+  const storageKey = getStorageKey(uid);
+  if (!storageKey) return createBlankState();
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PersistedState>;
+      const rawUsers: User[] = Array.isArray(parsed.users) ? parsed.users : [];
+      return {
+        settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
+        users: rawUsers,
+        products: Array.isArray(parsed.products) ? parsed.products : [],
+        customers: Array.isArray(parsed.customers) ? parsed.customers : [],
+        sales: Array.isArray(parsed.sales) ? parsed.sales : [],
+        saleItems: Array.isArray(parsed.saleItems) ? parsed.saleItems : [],
+        quotes: Array.isArray(parsed.quotes) ? parsed.quotes : [],
+        quoteItems: Array.isArray(parsed.quoteItems) ? parsed.quoteItems : [],
+        deliveryNotes: Array.isArray(parsed.deliveryNotes) ? parsed.deliveryNotes : [],
+        deliveryNoteItems: Array.isArray(parsed.deliveryNoteItems) ? parsed.deliveryNoteItems : [],
+        heldSales: Array.isArray(parsed.heldSales) ? parsed.heldSales : [],
+        heldSaleItems: Array.isArray(parsed.heldSaleItems) ? parsed.heldSaleItems : [],
+        suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : [],
+        purchaseInvoices: Array.isArray(parsed.purchaseInvoices) ? parsed.purchaseInvoices : [],
+        expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
+        casheaSettlements: Array.isArray(parsed.casheaSettlements) ? parsed.casheaSettlements : [],
+        posTerminalRecords: Array.isArray(parsed.posTerminalRecords) ? parsed.posTerminalRecords : [],
+        currentUserId: typeof parsed.currentUserId === 'number' ? parsed.currentUserId : null,
+      };
+    }
+  } catch {
+    // ignore storage parse error
+  }
+  return createBlankState();
 }
 
 function nextId(items: Array<{ id: number }>): number {
@@ -251,6 +278,16 @@ interface PosContextValue {
   // Theme & Settings
   toggleTheme: () => void;
   updateSettings: (patch: Partial<StoreSettings>) => void;
+  isCompanyProfileLoaded: boolean;
+  registerCompanyProfile: (input: {
+    storeName: string;
+    storeRif: string;
+    storePhone: string;
+    storeAddress: string;
+    bcvRate: number;
+    cashRegisterNumber: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  refreshLiveInventoryFromSupabase: () => Promise<Product[]>;
   activateLicense: (key: string) => boolean;
   syncBcvRateFromApi: () => Promise<boolean>;
   isSyncingRate: boolean;
@@ -314,7 +351,7 @@ interface PosContextValue {
     recipientName: string;
     reasonOrObservation: string;
     displayCurrency: 'USD' | 'BS';
-  }) => { note: DeliveryNote; items: DeliveryNoteItem[] } | null;
+  }) => Promise<{ note: DeliveryNote; items: DeliveryNoteItem[] } | null>;
   cancelDeliveryNote: (noteId: number) => void;
   loadDeliveryNoteIntoPosCart: (noteId: number) => void;
 
@@ -453,7 +490,10 @@ interface PosContextValue {
 const PosContext = createContext<PosContextValue | null>(null);
 
 export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [state, setState] = useState<PersistedState>(loadInitialState);
+  const [state, setState] = useState<PersistedState>(() => createBlankState());
+  const [activeAccountUid, setActiveAccountUid] = useState<string | null>(null);
+  const stateLoadedForUidRef = useRef<string | null>(null);
+  const [isCompanyProfileLoaded, setIsCompanyProfileLoaded] = useState(false);
   const [activeRoute, setActiveRouteState] = useState<AppRoute>('home');
   const [posCart, setPosCart] = useState<CartItem[]>([]);
   const [quoteCart, setQuoteCart] = useState<CartItem[]>([]);
@@ -554,14 +594,24 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCatalogStateIndex(null);
         setLicenseAccessState('DENIED');
         setIsVerifyingLicense(false);
+        setIsCompanyProfileLoaded(false);
         if (authGateReasonRef.current) {
           setAuthGateError(authGateReasonRef.current);
           authGateReasonRef.current = null;
         }
-        setState((prev) => (prev.currentUserId !== null ? { ...prev, currentUserId: null } : prev));
+        stateLoadedForUidRef.current = null;
+        setActiveAccountUid(null);
+        setOrders([]);
+        setOrderItems([]);
+        setPosCart([]);
+        setQuoteCart([]);
+        setDeliveryCart([]);
+        setLastCreatedSale(null);
+        setState(createBlankState());
       } else {
         setLicenseAccessState('CHECKING');
         setIsVerifyingLicense(true);
+        setIsCompanyProfileLoaded(false);
         void (async () => {
           const isAdmDoc = await checkIsAdminDoc(user.uid);
           const access = await verifyAccountLicenseAccess(user, isAdmDoc);
@@ -574,9 +624,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setAuthGateError(msg);
             setLicenseAccessState('DENIED');
             setIsVerifyingLicense(false);
+            setIsCompanyProfileLoaded(false);
             setAccountLicense(null);
             setHasAdminDoc(false);
-            setState((prev) => (prev.currentUserId !== null ? { ...prev, currentUserId: null } : prev));
+            stateLoadedForUidRef.current = null;
+            setActiveAccountUid(null);
+            setState(createBlankState());
             await signOutGoogleAccount().catch(() => null);
             return;
           }
@@ -594,14 +647,21 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               setAuthGateError(msg);
               setLicenseAccessState('DENIED');
               setIsVerifyingLicense(false);
+              setIsCompanyProfileLoaded(false);
               setAccountLicense(null);
-              setState((prev) => (prev.currentUserId !== null ? { ...prev, currentUserId: null } : prev));
+              stateLoadedForUidRef.current = null;
+              setActiveAccountUid(null);
+              setState(createBlankState());
               await signOutGoogleAccount().catch(() => null);
               return;
             }
           } else {
             void registerActiveDevice(user, access.license?.maxDevices).catch(() => null);
           }
+
+          stateLoadedForUidRef.current = user.uid;
+          setActiveAccountUid(user.uid);
+          setState(loadInitialState(user.uid));
 
           authGateReasonRef.current = null;
           setAuthGateError(null);
@@ -619,8 +679,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   authGateReasonRef.current = revokeMsg;
                   setAuthGateError(revokeMsg);
                   setLicenseAccessState('DENIED');
+                  setIsCompanyProfileLoaded(false);
                   setAccountLicense(null);
-                  setState((prev) => (prev.currentUserId !== null ? { ...prev, currentUserId: null } : prev));
+                  stateLoadedForUidRef.current = null;
+                  setActiveAccountUid(null);
+                  setState(createBlankState());
                   void signOutGoogleAccount().catch(() => null);
                   return;
                 }
@@ -630,9 +693,63 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             onAdminLicensesList: (list) => {
               setAdminLicensesList(list);
             },
+            onCompanyProfileChange: (profile: CloudCompanyProfile | null) => {
+              setIsCompanyProfileLoaded(true);
+              if (profile && profile.isCompanyRegistered && profile.storeName.trim()) {
+                setState((prev) => ({
+                  ...prev,
+                  settings: {
+                    ...prev.settings,
+                    storeName: profile.storeName,
+                    storeRif: profile.storeRif || prev.settings.storeRif,
+                    storePhone: profile.storePhone || prev.settings.storePhone,
+                    storeAddress: profile.storeAddress || prev.settings.storeAddress,
+                    bcvRate: profile.bcvRate > 0 ? profile.bcvRate : prev.settings.bcvRate,
+                    isMinProfitMarginEnabled: profile.minProfitMarginEnabled,
+                    minProfitMarginPercent: profile.minProfitMarginPercent,
+                    commissionRegisters: profile.commissionEnabledRegisters || prev.settings.commissionRegisters,
+                    companyRegistered: true,
+                  },
+                }));
+              }
+            },
+            onUsersChange: (cloudUsers) => {
+              setState((prev) => {
+                if (cloudUsers.length === 0 && prev.users.length === 0) return prev;
+                const prevByKey = new Map<string, User>();
+                for (const u of prev.users) {
+                  if (u.cloudId) prevByKey.set(u.cloudId, u);
+                  prevByKey.set(`name:${u.username.trim().toLowerCase()}`, u);
+                }
+                const usedIds = new Set<number>();
+                let nextLocalId = nextId(prev.users);
+                const merged: User[] = cloudUsers.map((cu) => {
+                  const existing =
+                    (cu.cloudId ? prevByKey.get(cu.cloudId) : undefined) ||
+                    prevByKey.get(`name:${cu.username.trim().toLowerCase()}`);
+                  const localId = existing && !usedIds.has(existing.id) ? existing.id : nextLocalId++;
+                  usedIds.add(localId);
+                  return { ...cu, id: localId };
+                });
+                const cloudNames = new Set(cloudUsers.map((cu) => cu.username.trim().toLowerCase()));
+                for (const lu of prev.users) {
+                  if (!lu.cloudId && !cloudNames.has(lu.username.trim().toLowerCase())) {
+                    merged.push(lu);
+                  }
+                }
+                let nextCurrentUserId = prev.currentUserId;
+                if (prev.currentUserId !== null && !merged.some((u) => u.id === prev.currentUserId)) {
+                  const prevCur = prev.users.find((u) => u.id === prev.currentUserId);
+                  const matched = prevCur
+                    ? merged.find((u) => u.username.trim().toLowerCase() === prevCur.username.trim().toLowerCase())
+                    : undefined;
+                  nextCurrentUserId = matched ? matched.id : null;
+                }
+                return { ...prev, users: merged, currentUserId: nextCurrentUserId };
+              });
+            },
             onProductsChange: (cloudProducts) => {
               setState((prev) => {
-                if (cloudProducts.length === 0) return prev;
                 const prevByCloud = new Map<string, Product>();
                 for (const p of prev.products) {
                   if (p.cloudId) prevByCloud.set(p.cloudId, p);
@@ -645,9 +762,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   usedIds.add(localId);
                   return { ...cp, id: localId };
                 });
-                const cloudIdSet = new Set(cloudProducts.map((cp) => cp.cloudId).filter(Boolean));
+                const cloudCodeSet = new Set(
+                  cloudProducts.map((cp) => cp.code.trim().toLowerCase()).filter(Boolean)
+                );
                 for (const localProd of prev.products) {
-                  if (!localProd.cloudId || !cloudIdSet.has(localProd.cloudId)) {
+                  const codeKey = localProd.code.trim().toLowerCase();
+                  if (!localProd.cloudId && (!codeKey || !cloudCodeSet.has(codeKey))) {
                     merged.push(localProd);
                   }
                 }
@@ -656,7 +776,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             },
             onSalesChange: (cloudSales, cloudSaleItems) => {
               setState((prev) => {
-                const pendingSet = new Set(loadPendingCloudSales().map((p) => p.cloudId));
+                const pendingSet = new Set(loadPendingCloudSales(user.uid).map((p) => p.cloudId));
                 const prevByCloud = new Map<string, Sale>();
                 for (const s of prev.sales) {
                   if (s.cloudId) prevByCloud.set(s.cloudId, s);
@@ -820,36 +940,56 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [playOrderReadyChime]);
 
-  // Persist to localStorage
+  // Persist to per-account localStorage
   useEffect(() => {
+    if (!activeAccountUid || stateLoadedForUidRef.current !== activeAccountUid) return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(getStorageKey(activeAccountUid), JSON.stringify(state));
     } catch {
       // ignore storage quota exceeded
     }
-  }, [state]);
+  }, [activeAccountUid, state]);
 
   // Retry durable queue of PENDIENTE_DE_NUBE sales when connected
   useEffect(() => {
     if (!firebaseUser || licenseAccessState !== 'GRANTED') return;
+    const uid = firebaseUser.uid;
     const flushQueue = async () => {
-      const queue = loadPendingCloudSales();
+      const queue = loadPendingCloudSales(uid);
       if (queue.length === 0) return;
       const remaining: PendingCloudSale[] = [];
       for (const entry of queue) {
         try {
-          await recordSaleAtomically(firebaseUser.uid, entry.sale, entry.items, entry.productsSnapshot);
+          await recordSaleAtomically(uid, entry.sale, entry.items, entry.productsSnapshot);
           setState((prev) => ({
             ...prev,
             sales: prev.sales.map((s) =>
               s.cloudId === entry.cloudId ? { ...s, syncStatus: 'SINCRONIZADO' } : s
             ),
           }));
-        } catch {
-          remaining.push(entry);
+        } catch (err) {
+          if (err instanceof InsufficientSupabaseStockError) {
+            // No reintentar infinitamente si Supabase ya no tiene stock suficiente
+            setState((prev) => ({
+              ...prev,
+              sales: prev.sales.map((s) =>
+                s.cloudId === entry.cloudId
+                  ? {
+                      ...s,
+                      status: 'DEVUELTA',
+                      returnedAt: Date.now(),
+                      returnedBy: 'Supabase',
+                      returnReason: err.message,
+                    }
+                  : s
+              ),
+            }));
+          } else {
+            remaining.push(entry);
+          }
         }
       }
-      savePendingCloudSales(remaining);
+      savePendingCloudSales(uid, remaining);
     };
     void flushQueue();
     const timer = window.setInterval(() => void flushQueue(), 25_000);
@@ -974,26 +1114,122 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   }, []);
 
+  const refreshLiveInventoryFromSupabase = useCallback(async () => {
+    if (!firebaseUser) return state.products;
+    try {
+      const liveProducts = await refreshProductsFromSupabase(firebaseUser.uid);
+      setState((prev) => {
+        const prevByCloud = new Map<string, Product>();
+        for (const p of prev.products) {
+          if (p.cloudId) prevByCloud.set(p.cloudId, p);
+        }
+        const usedIds = new Set<number>();
+        let nextLocalId = nextId(prev.products);
+        const merged: Product[] = liveProducts.map((lp) => {
+          const ex = lp.cloudId ? prevByCloud.get(lp.cloudId) : undefined;
+          const localId = ex && !usedIds.has(ex.id) ? ex.id : nextLocalId++;
+          usedIds.add(localId);
+          return { ...lp, id: localId };
+        });
+        const liveCodes = new Set(liveProducts.map((lp) => lp.code.trim().toLowerCase()).filter(Boolean));
+        for (const localProd of prev.products) {
+          const codeKey = localProd.code.trim().toLowerCase();
+          if (!localProd.cloudId && (!codeKey || !liveCodes.has(codeKey))) {
+            merged.push(localProd);
+          }
+        }
+        return { ...prev, products: merged };
+      });
+      return liveProducts;
+    } catch {
+      return state.products;
+    }
+  }, [firebaseUser, state.products]);
+
+  const registerCompanyProfile = useCallback(
+    async (input: {
+      storeName: string;
+      storeRif: string;
+      storePhone: string;
+      storeAddress: string;
+      bcvRate: number;
+      cashRegisterNumber: string;
+    }) => {
+      if (!firebaseUser) {
+        return { ok: false, error: 'Debes iniciar sesión con Supabase primero.' };
+      }
+      if (currentUser && currentUser.role !== 'ADMIN') {
+        return { ok: false, error: 'Solo el Administrador puede registrar los datos iniciales de la empresa.' };
+      }
+      const cleanName = input.storeName.trim();
+      const cleanRif = input.storeRif.trim();
+      if (cleanName.length < 2) {
+        return { ok: false, error: 'Ingresa el nombre o razón social de la empresa.' };
+      }
+      if (cleanRif.length < 4) {
+        return { ok: false, error: 'Ingresa el RIF o identificación fiscal del comercio.' };
+      }
+      const nextSettings: StoreSettings = {
+        ...state.settings,
+        storeName: cleanName,
+        storeRif: cleanRif,
+        storePhone: input.storePhone.trim(),
+        storeAddress: input.storeAddress.trim(),
+        bcvRate: input.bcvRate > 0 ? round2(input.bcvRate) : state.settings.bcvRate,
+        cashRegisterNumber: input.cashRegisterNumber.trim() || '01',
+        companyRegistered: true,
+      };
+      try {
+        await upsertCompanyProfileToSupabase(firebaseUser, nextSettings);
+        setState((prev) => ({
+          ...prev,
+          settings: nextSettings,
+        }));
+        setIsCompanyProfileLoaded(true);
+        notify('Empresa Registrada', `${cleanName} configurada y sincronizada en Supabase.`, 'success');
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo guardar el perfil de la empresa en Supabase.';
+        notify('Error al Guardar Empresa', msg, 'error');
+        return { ok: false, error: msg };
+      }
+    },
+    [currentUser, firebaseUser, notify, state.settings]
+  );
+
   const updateSettings = useCallback(
     (patch: Partial<StoreSettings>) => {
-      setState((prev) => {
-        const sanitizedPatch = { ...patch };
-        if (currentUser?.role !== 'ADMIN') {
-          delete sanitizedPatch.storeName;
-          delete sanitizedPatch.storeRif;
-          delete sanitizedPatch.storeAddress;
-          delete sanitizedPatch.storePhone;
-          delete sanitizedPatch.storeLogoDataUrl;
-          delete sanitizedPatch.companyCode;
-          delete sanitizedPatch.companyRegistered;
-        }
-        return {
-          ...prev,
-          settings: { ...prev.settings, ...sanitizedPatch },
-        };
-      });
+      const sanitizedPatch = { ...patch };
+      if (currentUser?.role !== 'ADMIN') {
+        delete sanitizedPatch.storeName;
+        delete sanitizedPatch.storeRif;
+        delete sanitizedPatch.storeAddress;
+        delete sanitizedPatch.storePhone;
+        delete sanitizedPatch.storeLogoDataUrl;
+        delete sanitizedPatch.companyCode;
+        delete sanitizedPatch.companyRegistered;
+      }
+      const nextSettings: StoreSettings = {
+        ...state.settings,
+        ...sanitizedPatch,
+        companyRegistered:
+          sanitizedPatch.companyRegistered ??
+          (state.settings.companyRegistered || Boolean((sanitizedPatch.storeName ?? state.settings.storeName).trim())),
+      };
+      setState((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, ...sanitizedPatch, companyRegistered: nextSettings.companyRegistered },
+      }));
+      if (
+        firebaseUser &&
+        currentUser?.role === 'ADMIN' &&
+        nextSettings.companyRegistered &&
+        nextSettings.storeName.trim()
+      ) {
+        void upsertCompanyProfileToSupabase(firebaseUser, nextSettings).catch(() => null);
+      }
     },
-    [currentUser?.role]
+    [currentUser?.role, firebaseUser, state.settings]
   );
 
   const activateLicense = useCallback(
@@ -1086,11 +1322,21 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         users: [adminUser],
         currentUserId: adminUser.id,
       }));
+      if (firebaseUser) {
+        void upsertPosUserToSupabase(firebaseUser, adminUser)
+          .then((cloudId) => {
+            setState((prev) => ({
+              ...prev,
+              users: prev.users.map((u) => (u.id === adminUser.id ? { ...u, cloudId } : u)),
+            }));
+          })
+          .catch(() => null);
+      }
       setActiveRouteState('home');
-      notify('Administrador Creado', `Cuenta local "${cleanName}" creada e iniciada.`, 'success');
+      notify('Administrador Creado', `Cuenta "${cleanName}" creada e iniciada.`, 'success');
       return { ok: true };
     },
-    [licenseAccessState, notify, state.users.length]
+    [firebaseUser, licenseAccessState, notify, state.users.length]
   );
 
   const logout = useCallback(() => {
@@ -1110,14 +1356,18 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notify('PIN Corto', 'El nuevo PIN debe tener al menos 4 caracteres.', 'warning');
         return false;
       }
+      const nextPin = newPin.trim();
       setState((prev) => ({
         ...prev,
-        users: prev.users.map((u) => (u.id === currentUser.id ? { ...u, pin: newPin.trim() } : u)),
+        users: prev.users.map((u) => (u.id === currentUser.id ? { ...u, pin: nextPin } : u)),
       }));
+      if (firebaseUser) {
+        void upsertPosUserToSupabase(firebaseUser, { ...currentUser, pin: nextPin }).catch(() => null);
+      }
       notify('PIN Actualizado', 'Tu clave de acceso ha sido cambiada.', 'success');
       return true;
     },
-    [currentUser, notify]
+    [currentUser, firebaseUser, notify]
   );
 
   const getCartSetter = (target: 'pos' | 'quote' | 'delivery') => {
@@ -1353,11 +1603,16 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         try {
           await recordSaleAtomically(firebaseUser.uid, newSale, newItems, productsSnapshot);
         } catch (err) {
-          const errMsg = err instanceof Error ? err.message : 'Error de sincronización con Firestore';
+          if (err instanceof InsufficientSupabaseStockError) {
+            void refreshLiveInventoryFromSupabase();
+            notify('Stock Insuficiente en Supabase', err.message, 'error');
+            return { ok: false, error: err.message };
+          }
+          const errMsg = err instanceof Error ? err.message : 'Error de sincronización con Supabase';
           finalSale = { ...newSale, syncStatus: 'PENDIENTE_DE_NUBE' };
-          const queue = loadPendingCloudSales();
+          const queue = loadPendingCloudSales(firebaseUser.uid);
           if (!queue.some((q) => q.cloudId === sCloudId)) {
-            savePendingCloudSales([
+            savePendingCloudSales(firebaseUser.uid, [
               ...queue,
               { cloudId: sCloudId, sale: finalSale, items: newItems, productsSnapshot },
             ]);
@@ -1369,9 +1624,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           );
         }
       } else {
-        const queue = loadPendingCloudSales();
+        const queue = loadPendingCloudSales(activeAccountUid);
         if (!queue.some((q) => q.cloudId === sCloudId)) {
-          savePendingCloudSales([
+          savePendingCloudSales(activeAccountUid, [
             ...queue,
             { cloudId: sCloudId, sale: finalSale, items: newItems, productsSnapshot },
           ]);
@@ -1394,11 +1649,13 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { ok: true, sale: finalSale, items: newItems };
     },
     [
+      activeAccountUid,
       currentUser,
       firebaseUser,
       isDailyInvoiceLimitReached,
       notify,
       posCart,
+      refreshLiveInventoryFromSupabase,
       state.customers,
       state.products,
       state.saleItems,
@@ -1637,7 +1894,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const processDeliveryNote = useCallback(
-    (params: {
+    async (params: {
       customerName: string;
       customerDocument: string;
       recipientName: string;
@@ -1682,38 +1939,53 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isTaxExempt: ci.product.isTaxExempt,
       }));
       const dnCloudId = deliveryNoteDocId(note.noteNumber, note.timestamp);
-      const syncedNote: DeliveryNote = {
+      let syncedNote: DeliveryNote = {
         ...note,
         cloudId: dnCloudId,
         syncStatus: firebaseUser ? 'SINCRONIZADO' : 'PENDIENTE_DE_NUBE',
       };
+      const cartSnapshot = [...deliveryCart];
       const productsSnapshot = [...state.products];
-      setState((prev) => ({
-        ...prev,
-        products: deductProductsStock(prev.products, deliveryCart),
-        deliveryNotes: [syncedNote, ...prev.deliveryNotes],
-        deliveryNoteItems: [...prev.deliveryNoteItems, ...items],
-      }));
+
       if (firebaseUser) {
-        void recordDeliveryNoteAtomically(firebaseUser.uid, syncedNote, items, productsSnapshot).catch((err) => {
-          setState((prev) => ({
-            ...prev,
-            deliveryNotes: prev.deliveryNotes.map((n) =>
-              n.id === syncedNote.id ? { ...n, syncStatus: 'PENDIENTE_DE_NUBE' } : n
-            ),
-          }));
+        try {
+          await recordDeliveryNoteAtomically(firebaseUser.uid, syncedNote, items, productsSnapshot);
+        } catch (err) {
+          if (err instanceof InsufficientSupabaseStockError) {
+            void refreshLiveInventoryFromSupabase();
+            notify('Stock Insuficiente en Supabase', err.message, 'error');
+            return null;
+          }
+          syncedNote = { ...syncedNote, syncStatus: 'PENDIENTE_DE_NUBE' };
           notify(
             'Nota en espera de nube',
             err instanceof Error ? err.message : 'No se pudo sincronizar la nota de entrega.',
             'warning'
           );
-        });
+        }
       }
+
+      setState((prev) => ({
+        ...prev,
+        products: deductProductsStock(prev.products, cartSnapshot),
+        deliveryNotes: [syncedNote, ...prev.deliveryNotes],
+        deliveryNoteItems: [...prev.deliveryNoteItems, ...items],
+      }));
       setDeliveryCart([]);
       notify('Nota de Entrega Emitida', `${note.noteNumber} generada y stock descontado.`, 'success');
       return { note: syncedNote, items };
     },
-    [currentUser, deliveryCart, firebaseUser, notify, state.deliveryNoteItems, state.deliveryNotes, state.products, state.settings]
+    [
+      currentUser,
+      deliveryCart,
+      firebaseUser,
+      notify,
+      refreshLiveInventoryFromSupabase,
+      state.deliveryNoteItems,
+      state.deliveryNotes,
+      state.products,
+      state.settings,
+    ]
   );
 
   const cancelDeliveryNote = useCallback(
@@ -1808,6 +2080,13 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           error: `Límite gratuito de ${state.settings.maxProductsLimit} productos alcanzado.`,
         };
       }
+      const cleanCode = prodInput.code.trim().toLowerCase();
+      if (isNew && cleanCode && state.products.some((p) => p.code.trim().toLowerCase() === cleanCode)) {
+        const dupMsg = `Ya existe un producto con el código "${prodInput.code.trim()}". Edita el producto existente sin sobrescribir su existencia.`;
+        notify('Producto Existente', dupMsg, 'warning');
+        return { ok: false, error: dupMsg };
+      }
+
       const prevProduct = prodInput.id ? state.products.find((p) => p.id === prodInput.id) : undefined;
       const stockDelta =
         prevProduct && !prodInput.isRecipe ? round2(Number(prodInput.stock || 0) - Number(prevProduct.stock || 0)) : undefined;
@@ -1822,7 +2101,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : [saved, ...prev.products],
       }));
       if (firebaseUser) {
-        void syncProductDeltaOrUpsert(firebaseUser.uid, saved, stockDelta)
+        void syncProductDeltaOrUpsert(firebaseUser.uid, saved, stockDelta, { isNewProduct: isNew })
           .then((cloudId) => {
             setState((prev) => ({
               ...prev,
@@ -1830,9 +2109,20 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }));
           })
           .catch((err) => {
+            if (err instanceof DuplicateSupabaseProductError && err.existingProduct) {
+              const existingCloud = err.existingProduct;
+              setState((prev) => ({
+                ...prev,
+                products: prev.products.map((p) =>
+                  p.id === saved.id ? { ...existingCloud, id: saved.id } : p
+                ),
+              }));
+              notify('Producto Ya Existe en Supabase', err.message, 'warning');
+              return;
+            }
             notify(
               'Error sincronizando producto',
-              err instanceof Error ? err.message : 'No se pudo guardar el producto en Firestore.',
+              err instanceof Error ? err.message : 'No se pudo guardar el producto en Supabase.',
               'warning'
             );
           });
@@ -1857,6 +2147,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const importCsvProducts = useCallback(
     (rows: ParsedCsvProductRow[]) => {
       let count = 0;
+      const productsSnapshot = [...state.products];
       setState((prev) => {
         const list = [...prev.products];
         let idGen = nextId(list);
@@ -1912,7 +2203,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (firebaseUser) {
         void (async () => {
           for (const r of rows) {
-            const existing = state.products.find(
+            const existing = productsSnapshot.find(
               (p) =>
                 (r.code && p.code.toLowerCase() === r.code.toLowerCase()) ||
                 p.name.toLowerCase() === r.name.toLowerCase()
@@ -1954,14 +2245,20 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   minStockAlertQuantity: 5,
                   isLowStockAlertEnabled: true,
                 };
-            await syncProductDeltaOrUpsert(firebaseUser.uid, target, existing ? r.stock : undefined).catch(() => null);
+            await syncProductDeltaOrUpsert(
+              firebaseUser.uid,
+              target,
+              existing ? r.stock : undefined,
+              { isNewProduct: !existing }
+            ).catch(() => null);
           }
+          await refreshLiveInventoryFromSupabase();
         })();
       }
       notify('Importación Completada', `Se procesaron ${count} productos del archivo CSV.`, 'success');
       return count;
     },
-    [firebaseUser, isLicensed, notify, state.products]
+    [firebaseUser, isLicensed, notify, refreshLiveInventoryFromSupabase, state.products]
   );
 
   const applyInventoryCategoryUpdates = useCallback(
@@ -2111,22 +2408,31 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (duplicate) {
         return { ok: false, error: 'Ya existe otro usuario con ese nombre.' };
       }
-      setState((prev) => {
-        if (userInput.id) {
-          return {
-            ...prev,
-            users: prev.users.map((u) => (u.id === userInput.id ? { ...userInput, id: userInput.id } : u)),
-          };
-        }
-        return {
-          ...prev,
-          users: [...prev.users, { ...userInput, id: nextId(prev.users) }],
-        };
-      });
+      const existing = userInput.id ? state.users.find((u) => u.id === userInput.id) : undefined;
+      const savedUser: User = userInput.id
+        ? { ...userInput, id: userInput.id, cloudId: existing?.cloudId }
+        : { ...userInput, id: nextId(state.users) };
+
+      setState((prev) => ({
+        ...prev,
+        users: userInput.id
+          ? prev.users.map((u) => (u.id === savedUser.id ? savedUser : u))
+          : [...prev.users, savedUser],
+      }));
+      if (firebaseUser) {
+        void upsertPosUserToSupabase(firebaseUser, savedUser)
+          .then((cloudId) => {
+            setState((prev) => ({
+              ...prev,
+              users: prev.users.map((u) => (u.id === savedUser.id ? { ...u, cloudId } : u)),
+            }));
+          })
+          .catch(() => null);
+      }
       notify(userInput.id ? 'Usuario Actualizado' : 'Usuario Creado', trimmedName, 'success');
       return { ok: true };
     },
-    [notify, state.users]
+    [firebaseUser, notify, state.users]
   );
 
   const deleteUser = useCallback(
@@ -2147,10 +2453,13 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       }
       setState((prev) => ({ ...prev, users: prev.users.filter((u) => u.id !== id) }));
+      if (firebaseUser) {
+        void deletePosUserFromSupabase(firebaseUser, target).catch(() => null);
+      }
       notify('Usuario Eliminado', target.username, 'info');
       return { ok: true };
     },
-    [currentUser, notify, state.deliveryNotes, state.expenses, state.quotes, state.sales, state.users]
+    [currentUser, firebaseUser, notify, state.deliveryNotes, state.expenses, state.quotes, state.sales, state.users]
   );
 
   const exportBackupJson = useCallback(() => {
@@ -2238,6 +2547,20 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
         });
 
+        if (firebaseUser) {
+          void (async () => {
+            await seedProductsIfMissingInSupabase(firebaseUser.uid, restored.products).catch(() => null);
+            await refreshLiveInventoryFromSupabase();
+            for (const u of restored.users) {
+              await upsertPosUserToSupabase(firebaseUser, u).catch(() => null);
+            }
+            const existingProf = await fetchCompanyProfileFromSupabase(firebaseUser).catch(() => null);
+            if (!existingProf && restored.settings.companyRegistered && restored.settings.storeName.trim()) {
+              await upsertCompanyProfileToSupabase(firebaseUser, restored.settings).catch(() => null);
+            }
+          })();
+        }
+
         notify(
           'Respaldo Encriptado Restaurado',
           `Paquete (${pkg.formatVersion === 2 ? 'V2 GZIP' : 'V1 JSON'}) sincronizado con éxito. Tienda: ${pkg.storeName || state.settings.storeName}`,
@@ -2249,7 +2572,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { ok: false, error: msg };
       }
     },
-    [notify, state.settings]
+    [firebaseUser, notify, refreshLiveInventoryFromSupabase, state.settings]
   );
 
   const exportSqlBackup = useCallback(() => {
@@ -2547,6 +2870,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
 
+        if (stateLoadedForUidRef.current !== user.uid) {
+          stateLoadedForUidRef.current = user.uid;
+          setActiveAccountUid(user.uid);
+          setState(loadInitialState(user.uid));
+        }
         setFirebaseUser(user);
         setHasAdminDoc(isAdmDoc);
         setAccountLicense(access.license);
@@ -2633,14 +2961,22 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAuthGateError(null);
     await signOutGoogleAccount().catch(() => null);
     clearCachedDriveAccessToken();
+    stateLoadedForUidRef.current = null;
+    setActiveAccountUid(null);
+    setIsCompanyProfileLoaded(false);
     setFirebaseUser(null);
     setHasDriveToken(false);
     setAccountLicense(null);
     setHasAdminDoc(false);
     setLicenseAccessState('DENIED');
-    setState((prev) => ({ ...prev, currentUserId: null }));
+    setOrders([]);
+    setOrderItems([]);
+    setState(createBlankState());
     setActiveRouteState('home');
     setPosCart([]);
+    setQuoteCart([]);
+    setDeliveryCart([]);
+    setLastCreatedSale(null);
     notify('Sesión Cerrada', 'Has cerrado sesión en Supabase correctamente.', 'info');
   }, [notify]);
 
@@ -2775,6 +3111,17 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
         });
 
+        // Sincronizar en Supabase solo lo faltante sin pisar existencias vivas actuales
+        await seedProductsIfMissingInSupabase(firebaseUser.uid, restored.products).catch(() => null);
+        await refreshLiveInventoryFromSupabase();
+        for (const u of restored.users) {
+          await upsertPosUserToSupabase(firebaseUser, u).catch(() => null);
+        }
+        const existingProf = await fetchCompanyProfileFromSupabase(firebaseUser).catch(() => null);
+        if (!existingProf && restored.settings.companyRegistered && restored.settings.storeName.trim()) {
+          await upsertCompanyProfileToSupabase(firebaseUser, restored.settings).catch(() => null);
+        }
+
         setLatestEncryptedBackupMeta(docSnap);
         notify(
           'Respaldo Restaurado desde Supabase',
@@ -2790,7 +3137,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsFirebaseSyncing(false);
       }
     },
-    [currentUser?.role, firebaseUser, notify, state.settings]
+    [currentUser?.role, firebaseUser, notify, refreshLiveInventoryFromSupabase, state.settings]
   );
 
   const backupToFirebase = useCallback(
@@ -2895,6 +3242,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               currentUserId: prev.currentUserId,
             };
           });
+          await seedProductsIfMissingInSupabase(firebaseUser.uid, restored.products).catch(() => null);
+          await refreshLiveInventoryFromSupabase();
+          for (const u of restored.users) {
+            await upsertPosUserToSupabase(firebaseUser, u).catch(() => null);
+          }
+          const existingProf = await fetchCompanyProfileFromSupabase(firebaseUser).catch(() => null);
+          if (!existingProf && restored.settings.companyRegistered && restored.settings.storeName.trim()) {
+            await upsertCompanyProfileToSupabase(firebaseUser, restored.settings).catch(() => null);
+          }
           setLatestEncryptedBackupMeta(docSnap);
           notify(
             'Respaldo Restaurado desde Supabase',
@@ -2907,7 +3263,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // Prioridad 2: workspaces/{userId}/backups/{instanceId} (fallback)
         const restored = await restoreWorkspaceFromFirebase(firebaseUser, instanceId);
         if (!restored) {
-          notify('Sin Respaldo en la Nube', 'No se encontró esa instancia guardada para esta cuenta Google.', 'info');
+          notify('Sin Respaldo en la Nube', 'No se encontró esa instancia guardada para esta cuenta.', 'info');
           return false;
         }
         setState((prev) => ({
@@ -2929,6 +3285,14 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           posTerminalRecords: restored.posTerminalRecords ?? prev.posTerminalRecords,
           purchaseInvoices: restored.purchaseInvoices ?? prev.purchaseInvoices,
         }));
+        if (restored.products && restored.products.length > 0) {
+          await seedProductsIfMissingInSupabase(firebaseUser.uid, restored.products).catch(() => null);
+          await refreshLiveInventoryFromSupabase();
+        }
+        const existingProf = await fetchCompanyProfileFromSupabase(firebaseUser).catch(() => null);
+        if (!existingProf && restored.settings?.companyRegistered && restored.settings?.storeName?.trim()) {
+          await upsertCompanyProfileToSupabase(firebaseUser, restored.settings).catch(() => null);
+        }
         notify('Instancia Restaurada', 'Datos del comercio restaurados desde Supabase.', 'success');
         return true;
       } catch (error) {
@@ -2939,7 +3303,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsFirebaseSyncing(false);
       }
     },
-    [currentUser?.role, firebaseUser, notify, state.settings]
+    [currentUser?.role, firebaseUser, notify, refreshLiveInventoryFromSupabase, state.settings]
   );
 
   const deleteFirebaseInstance = useCallback(
@@ -2999,9 +3363,20 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  // Auto-sync encrypted backup to Firestore: 15s initial delay + 20 min interval + 1.5s debounce
+  // Auto-sync encrypted backup to Supabase: 15s initial delay + 20 min interval + 1.5s debounce
   useEffect(() => {
-    if (!firebaseUser || currentUser?.role !== 'ADMIN') return;
+    if (
+      !firebaseUser ||
+      currentUser?.role !== 'ADMIN' ||
+      !isCompanyProfileLoaded ||
+      !state.settings.companyRegistered ||
+      !state.settings.storeName.trim()
+    ) {
+      return;
+    }
+    if (state.products.length === 0 && state.sales.length === 0 && latestEncryptedBackupMeta !== null) {
+      return;
+    }
 
     const pushBackupSilent = async () => {
       try {
@@ -3026,7 +3401,17 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.clearInterval(periodicTimer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [firebaseUser, currentUser?.role, state.products.length, state.sales.length, state.customers.length, state.settings.bcvRate]);
+  }, [
+    firebaseUser,
+    currentUser?.role,
+    isCompanyProfileLoaded,
+    state.settings.companyRegistered,
+    state.settings.storeName,
+    state.products.length,
+    state.sales.length,
+    state.customers.length,
+    state.settings.bcvRate,
+  ]);
 
   const saveAccountLicenseAdmin = useCallback(
     async (payload: Omit<AccountLicense, 'id' | 'createdAtMs' | 'updatedAtMs'>) => {
@@ -3512,6 +3897,9 @@ Top productos con menor stock: ${lowStockProducts
     setActiveRoute,
     toggleTheme,
     updateSettings,
+    isCompanyProfileLoaded,
+    registerCompanyProfile,
+    refreshLiveInventoryFromSupabase,
     activateLicense,
     syncBcvRateFromApi,
     isSyncingRate,

@@ -10,6 +10,7 @@ import { LicenseModal } from './components/LicenseModal';
 import { ToastContainer } from './components/ToastContainer';
 import { PosProvider, usePos } from './context/PosContext';
 import { CasheaScreen } from './screens/CasheaScreen';
+import { CompanySetupScreen } from './screens/CompanySetupScreen';
 import { CustomersScreen } from './screens/CustomersScreen';
 import { DashboardScreen } from './screens/DashboardScreen';
 import { DeliveryNotesScreen } from './screens/DeliveryNotesScreen';
@@ -30,16 +31,32 @@ import { UsersScreen } from './screens/UsersScreen';
 import { WithholdingsScreen } from './screens/WithholdingsScreen';
 
 const MainRouter: React.FC = () => {
-  const { currentUser, activeRoute, isFirebaseAuthReady, licenseAccessState, authGateError } = usePos();
+  const {
+    state,
+    currentUser,
+    activeRoute,
+    isFirebaseAuthReady,
+    isCompanyProfileLoaded,
+    licenseAccessState,
+    authGateError,
+  } = usePos();
 
-  if (!isFirebaseAuthReady || (licenseAccessState === 'CHECKING' && !authGateError)) {
+  if (
+    !isFirebaseAuthReady ||
+    (licenseAccessState === 'CHECKING' && !authGateError) ||
+    (licenseAccessState === 'GRANTED' && !isCompanyProfileLoaded)
+  ) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[var(--app-bg)] p-6 text-[var(--app-on-bg)]">
         <div className="w-full max-w-sm rounded-3xl border border-slate-300/70 bg-white/95 p-8 text-center shadow-xl dark:border-slate-700/80 dark:bg-[#1E2D48]/95">
           <div className="mx-auto mb-4 h-10 w-10 animate-spin rounded-full border-4 border-indigo-500 border-t-transparent" />
-          <h2 className="text-base font-extrabold">Verificando sesión y licencia...</h2>
+          <h2 className="text-base font-extrabold">
+            {licenseAccessState === 'GRANTED'
+              ? 'Cargando datos de la empresa...'
+              : 'Verificando sesión y licencia...'}
+          </h2>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-300">
-            Validando acceso en Supabase
+            Sincronizando con Supabase
           </p>
         </div>
         <ToastContainer />
@@ -51,6 +68,16 @@ const MainRouter: React.FC = () => {
     return (
       <>
         <LoginScreen />
+        <AboutAppModal />
+        <ToastContainer />
+      </>
+    );
+  }
+
+  if (!state.settings.companyRegistered || !state.settings.storeName.trim()) {
+    return (
+      <>
+        <CompanySetupScreen />
         <AboutAppModal />
         <ToastContainer />
       </>

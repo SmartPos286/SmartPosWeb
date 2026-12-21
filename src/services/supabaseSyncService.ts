@@ -20,12 +20,14 @@ import type {
   SaleItem,
   StoreSettings,
   Supplier,
+  User,
 } from '../types/models';
 import {
   deliveryNoteDocId,
   getDeviceModelLabel,
   getOrCreateLocalDeviceId,
   orderDocId,
+  posUserDocId,
   productDocId,
   saleDocId,
 } from '../utils/canonicalIds';
@@ -172,6 +174,40 @@ export interface DirectEncryptedBackupMeta {
 
 export interface DirectEncryptedBackupDoc extends DirectEncryptedBackupMeta {
   encryptedPayload: string;
+}
+
+export interface CloudCompanyProfile {
+  ownerEmail: string;
+  ownerUid: string;
+  storeName: string;
+  storeRif: string;
+  storePhone: string;
+  storeAddress: string;
+  bcvRate: number;
+  minProfitMarginEnabled: boolean;
+  minProfitMarginPercent: number;
+  cashRegisterCommissionEnabled: boolean;
+  commissionEnabledRegisters: string;
+  isCompanyRegistered: boolean;
+  companyRegisteredAt: number;
+  fiscalNextNumber: number;
+  updatedAtIso: string;
+}
+
+export class InsufficientSupabaseStockError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InsufficientSupabaseStockError';
+  }
+}
+
+export class DuplicateSupabaseProductError extends Error {
+  existingProduct?: Product;
+  constructor(message: string, existingProduct?: Product) {
+    super(message);
+    this.name = 'DuplicateSupabaseProductError';
+    this.existingProduct = existingProduct;
+  }
 }
 
 export interface CloudSaleItemDoc {
@@ -900,82 +936,345 @@ export async function readCatalogStateIndex(uid: string): Promise<CatalogStateIn
 }
 
 // =========================================================================
+// PERFIL DE EMPRESA (public.pos_company_profiles) Y USUARIOS POS (public.pos_users)
+// =========================================================================
+
+function mapRowToCompanyProfile(row: Record<string, any>): CloudCompanyProfile {
+  return {
+    ownerEmail: String(row.ownerEmail || '').trim().toLowerCase(),
+    ownerUid: String(row.ownerUid || ''),
+    storeName: String(row.storeName || ''),
+    storeRif: String(row.storeRif || ''),
+    storePhone: String(row.storePhone || ''),
+    storeAddress: String(row.storeAddress || ''),
+    bcvRate: Number(row.bcvRate || 1),
+    minProfitMarginEnabled: Boolean(row.minProfitMarginEnabled),
+    minProfitMarginPercent: Number(row.minProfitMarginPercent || 0),
+    cashRegisterCommissionEnabled: Boolean(row.cashRegisterCommissionEnabled),
+    commissionEnabledRegisters: String(row.commissionEnabledRegisters || ''),
+    isCompanyRegistered: Boolean(row.isCompanyRegistered),
+    companyRegisteredAt: Number(row.companyRegisteredAt || 0),
+    fiscalNextNumber: Number(row.fiscalNextNumber || 0),
+    updatedAtIso: String(row.updatedAt || new Date().toISOString()),
+  };
+}
+
+function mapRowToPosUser(row: Record<string, any>, idx: number): User {
+  return {
+    id: idx + 1,
+    cloudId: String(row.id || ''),
+    username: String(row.username || ''),
+    pin: String(row.pin || ''),
+    role: (String(row.role || 'CASHIER').toUpperCase() as User['role']) || 'CASHIER',
+    avatarUrl: String(row.avatarUrl || ''),
+    canEarnCommission: Boolean(row.canEarnCommission ?? true),
+    allowedModules: String(row.allowedModules || ''),
+    assistantLevel: (String(row.assistantLevel || 'NONE').toUpperCase() as User['assistantLevel']) || 'NONE',
+  };
+}
+
+export async function fetchCompanyProfileFromSupabase(
+  user: CloudUser
+): Promise<CloudCompanyProfile | null> {
+  const client = getSupabaseClient();
+  const email = (user.email || '').trim().toLowerCase();
+  if (!client || !email) return null;
+  const { data, error } = await client
+    .from('pos_company_profiles')
+    .select('*')
+    .eq('ownerEmail', email)
+    .maybeSingle();
+  if (error || !data) return null;
+  return mapRowToCompanyProfile(data);
+}
+
+export async function upsertCompanyProfileToSupabase(
+  user: CloudUser,
+  settings: StoreSettings
+): Promise<CloudCompanyProfile> {
+  const client = requireSupabaseClient();
+  const email = (user.email || '').trim().toLowerCase();
+  if (!email) throw new Error('Sesión sin correo electrónico válido.');
+
+  const nowIso = new Date().toISOString();
+  const isReg = Boolean(settings.companyRegistered && settings.storeName.trim());
+  const row = {
+    ownerEmail: email,
+    ownerUid: user.uid,
+    storeName: settings.storeName.trim().slice(0, 140),
+    storeRif: settings.storeRif.trim().slice(0, 40),
+    storePhone: settings.storePhone.trim().slice(0, 40),
+    storeAddress: settings.storeAddress.trim().slice(0, 260),
+    bcvRate: Math.max(0.01, Number(settings.bcvRate) || 1),
+    minProfitMarginEnabled: Boolean(settings.isMinProfitMarginEnabled),
+    minProfitMarginPercent: Math.max(0, Number(settings.minProfitMarginPercent) || 0),
+    cashRegisterCommissionEnabled: Boolean(settings.commissionRegisters.trim()),
+    commissionEnabledRegisters: settings.commissionRegisters.trim().slice(0, 120),
+    isCompanyRegistered: isReg,
+    companyRegisteredAt: isReg ? Date.now() : 0,
+    updatedAt: nowIso,
+  };
+
+  const { data, error } = await client
+    .from('pos_company_profiles')
+    .upsert(row, { onConflict: 'ownerEmail' })
+    .select('*')
+    .single();
+  if (error) throw new Error(error.message);
+  return mapRowToCompanyProfile(data);
+}
+
+export async function fetchPosUsersFromSupabase(user: CloudUser): Promise<User[]> {
+  const client = getSupabaseClient();
+  const email = (user.email || '').trim().toLowerCase();
+  if (!client || !email) return [];
+  const { data, error } = await client
+    .from('pos_users')
+    .select('*')
+    .eq('ownerEmail', email);
+  if (error || !data) return [];
+  return data.map(mapRowToPosUser);
+}
+
+export async function upsertPosUserToSupabase(user: CloudUser, posUser: User): Promise<string> {
+  const client = requireSupabaseClient();
+  const email = (user.email || '').trim().toLowerCase();
+  if (!email) throw new Error('Sesión sin correo electrónico válido.');
+
+  const baseId = posUser.cloudId || (await posUserDocId(posUser.username));
+  const row = {
+    id: baseId,
+    ownerEmail: email,
+    ownerUid: user.uid,
+    username: posUser.username.trim().slice(0, 80),
+    pin: posUser.pin.trim().slice(0, 40),
+    role: posUser.role || 'CASHIER',
+    avatarUrl: String(posUser.avatarUrl || ''),
+    canEarnCommission: Boolean(posUser.canEarnCommission),
+    allowedModules: String(posUser.allowedModules || ''),
+    assistantLevel: posUser.assistantLevel || 'NONE',
+    updatedAt: new Date().toISOString(),
+  };
+
+  const { error } = await client.from('pos_users').upsert(row, { onConflict: 'id' });
+  if (error) {
+    if (error.code === '23505' || /duplicate key|violates row-level security/i.test(error.message)) {
+      const scopedId = `${baseId}_${user.uid.slice(0, 8)}`.slice(0, 128);
+      const { error: retryErr } = await client
+        .from('pos_users')
+        .upsert({ ...row, id: scopedId }, { onConflict: 'id' });
+      if (retryErr) throw new Error(retryErr.message);
+      return scopedId;
+    }
+    throw new Error(error.message);
+  }
+  return baseId;
+}
+
+export async function deletePosUserFromSupabase(user: CloudUser, posUser: User): Promise<void> {
+  const client = requireSupabaseClient();
+  const email = (user.email || '').trim().toLowerCase();
+  if (!email) return;
+  const targetId = posUser.cloudId || (await posUserDocId(posUser.username));
+  await client.from('pos_users').delete().eq('id', targetId).eq('ownerEmail', email);
+}
+
+export async function refreshProductsFromSupabase(uid: string): Promise<Product[]> {
+  const client = getSupabaseClient();
+  const owner = await resolveOwnerContext(uid);
+  if (!client || !owner.email) return [];
+  const { data, error } = await client
+    .from('pos_products')
+    .select('*')
+    .eq('ownerEmail', owner.email);
+  if (error || !data) return [];
+  return data.map(mapRowToProduct);
+}
+
+// =========================================================================
 // OPERACIONES POR DOCUMENTO (pos_products, pos_sales, pos_delivery_notes)
 // =========================================================================
+
+async function verifyBatchStockAvailableInSupabase(
+  owner: { uid: string; email: string },
+  deltaByCloudId: Map<string, number>,
+  productNamesByCloudId: Map<string, string>
+): Promise<void> {
+  if (deltaByCloudId.size === 0) return;
+  const client = requireSupabaseClient();
+  const ids = Array.from(deltaByCloudId.keys());
+  let query = client.from('pos_products').select('id, name, code, stock').in('id', ids);
+  if (owner.email) query = query.eq('ownerEmail', owner.email);
+
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+
+  const rowsById = new Map<string, { name: string; stock: number }>();
+  for (const r of data || []) {
+    rowsById.set(String(r.id), {
+      name: String(r.name || r.code || r.id),
+      stock: Number(r.stock || 0),
+    });
+  }
+
+  for (const [cloudId, delta] of deltaByCloudId.entries()) {
+    if (delta >= 0) continue;
+    const required = Math.abs(delta);
+    const live = rowsById.get(cloudId);
+    const label = live?.name || productNamesByCloudId.get(cloudId) || cloudId;
+    if (!live) {
+      throw new InsufficientSupabaseStockError(
+        `El producto "${label}" aún no existe en Supabase. Sincroniza el inventario antes de facturar.`
+      );
+    }
+    if (live.stock + 1e-6 < required) {
+      throw new InsufficientSupabaseStockError(
+        `Stock insuficiente en Supabase para "${label}": disponible ${live.stock}, requerido ${required}.`
+      );
+    }
+  }
+}
 
 async function adjustProductStockAtomic(
   owner: { uid: string; email: string },
   cloudId: string,
   delta: number,
   operationKey?: string
-): Promise<void> {
+): Promise<number> {
   const client = requireSupabaseClient();
 
   if (operationKey) {
     const { data: opExists } = await client
       .from('stock_operations')
-      .select('id_operacion')
+      .select('id_operacion, stock_resultante')
       .eq('id_operacion', operationKey)
       .maybeSingle();
-    if (opExists) return;
+    if (opExists) return Number(opExists.stock_resultante || 0);
   }
 
-  let selectQuery = client.from('pos_products').select('stock, code').eq('id', cloudId);
-  if (owner.email) selectQuery = selectQuery.eq('ownerEmail', owner.email);
-  const { data: row } = await selectQuery.maybeSingle();
-  if (!row) return;
+  const MAX_RETRIES = 6;
+  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    let selectQuery = client.from('pos_products').select('stock, code, name').eq('id', cloudId);
+    if (owner.email) selectQuery = selectQuery.eq('ownerEmail', owner.email);
+    const { data: row, error: selErr } = await selectQuery.maybeSingle();
+    if (selErr) throw new Error(selErr.message);
+    if (!row) {
+      throw new InsufficientSupabaseStockError(
+        `El producto (${cloudId}) no se encontró en Supabase.`
+      );
+    }
 
-  const nextStock = Math.max(0, round2(Number(row.stock || 0) + delta));
-  let updateQuery = client
-    .from('pos_products')
-    .update({ stock: nextStock, updatedAt: new Date().toISOString() })
-    .eq('id', cloudId);
-  if (owner.email) updateQuery = updateQuery.eq('ownerEmail', owner.email);
+    const currentStock = Number(row.stock || 0);
+    const rawNext = round2(currentStock + delta);
+    if (delta < 0 && rawNext < -1e-6) {
+      const label = String(row.name || row.code || cloudId);
+      throw new InsufficientSupabaseStockError(
+        `Stock insuficiente en Supabase para "${label}": disponible ${currentStock}, requerido ${Math.abs(delta)}.`
+      );
+    }
+    const nextStock = Math.max(0, rawNext);
 
-  const { error } = await updateQuery;
-  if (error) throw new Error(error.message);
+    let updateQuery = client
+      .from('pos_products')
+      .update({ stock: nextStock, updatedAt: new Date().toISOString() })
+      .eq('id', cloudId)
+      .eq('stock', currentStock);
+    if (owner.email) updateQuery = updateQuery.eq('ownerEmail', owner.email);
 
-  if (operationKey) {
-    await client.from('stock_operations').upsert(
-      {
-        id_operacion: operationKey,
-        codigo: String(row.code || cloudId),
-        delta,
-        stock_resultante: nextStock,
-      },
-      { onConflict: 'id_operacion' }
-    );
+    const { data: updatedRow, error: updErr } = await updateQuery.select('stock').maybeSingle();
+    if (updErr) throw new Error(updErr.message);
+
+    if (updatedRow) {
+      if (operationKey) {
+        await client.from('stock_operations').upsert(
+          {
+            id_operacion: operationKey,
+            codigo: String(row.code || cloudId),
+            delta,
+            stock_resultante: nextStock,
+          },
+          { onConflict: 'id_operacion' }
+        );
+      }
+      return Number(updatedRow.stock ?? nextStock);
+    }
+    // Otro dispositivo modificó este mismo producto en paralelo; reintentamos con la existencia fresca
+  }
+
+  throw new Error(
+    `Conflicto de concurrencia en Supabase al actualizar stock de (${cloudId}). Intenta nuevamente.`
+  );
+}
+
+async function rollbackAppliedStockDeltas(
+  owner: { uid: string; email: string },
+  applied: Array<{ cloudId: string; delta: number; operationKey?: string }>
+): Promise<void> {
+  const client = getSupabaseClient();
+  for (const item of applied) {
+    try {
+      await adjustProductStockAtomic(owner, item.cloudId, -item.delta);
+      if (client && item.operationKey) {
+        await client.from('stock_operations').delete().eq('id_operacion', item.operationKey);
+      }
+    } catch {
+      // best-effort rollback
+    }
   }
 }
 
 export async function syncProductDeltaOrUpsert(
   uid: string,
   product: Product,
-  stockDelta?: number
+  stockDelta?: number,
+  options?: { isNewProduct?: boolean }
 ): Promise<string> {
   const client = requireSupabaseClient();
   const owner = await resolveOwnerContext(uid);
-  const cloudId = product.cloudId || (await productDocId(product.code, product.name));
+  const candidateId = product.cloudId || (await productDocId(product.code, product.name));
+  const cleanCode = String(product.code || '').trim();
 
-  let nextStock = Math.max(0, Number(product.stock || 0));
-  if (typeof stockDelta === 'number' && !product.isRecipe) {
-    let query = client.from('pos_products').select('stock').eq('id', cloudId);
-    if (owner.email) query = query.eq('ownerEmail', owner.email);
-    const { data: existing } = await query.maybeSingle();
-    const prevStock = existing ? Number(existing.stock || 0) : Number(product.stock || 0);
-    nextStock = Math.max(0, round2(prevStock + stockDelta));
+  // Verificar si ya existe en Supabase para este comercio
+  let existingRow: Record<string, any> | null = null;
+  if (owner.email) {
+    const { data: byId } = await client
+      .from('pos_products')
+      .select('*')
+      .eq('ownerEmail', owner.email)
+      .eq('id', candidateId)
+      .maybeSingle();
+    existingRow = byId;
+
+    if (!existingRow && cleanCode) {
+      const { data: byCode } = await client
+        .from('pos_products')
+        .select('*')
+        .eq('ownerEmail', owner.email)
+        .ilike('code', cleanCode)
+        .maybeSingle();
+      existingRow = byCode;
+    }
   }
 
-  const row = {
-    id: cloudId,
+  // Regla: si es creación de nuevo producto y ya existe en Supabase, NO sobrescribir lo existente
+  if (options?.isNewProduct && existingRow) {
+    const existingMapped = mapRowToProduct(existingRow);
+    throw new DuplicateSupabaseProductError(
+      `El producto "${existingMapped.name}" (${existingMapped.code || existingMapped.cloudId}) ya existe en Supabase con stock ${existingMapped.stock}. No se modificó el registro existente.`,
+      existingMapped
+    );
+  }
+
+  const targetId = existingRow ? String(existingRow.id) : candidateId;
+
+  const baseMetadata = {
     ownerEmail: owner.email,
     ownerUid: owner.uid,
-    code: String(product.code || '').slice(0, 100),
+    code: cleanCode.slice(0, 100),
     name: String(product.name || '').slice(0, 200),
     category: String(product.category || 'General').slice(0, 100),
     priceUsd: Math.max(0, Number(product.priceUsd || 0)),
     costPriceUsd: Math.max(0, Number(product.costPriceUsd || 0)),
-    stock: nextStock,
     invoiceNumber: String(product.invoiceNumber || '').slice(0, 100),
     isTaxExempt: Boolean(product.isTaxExempt),
     hasCommission: Boolean(product.hasCommission),
@@ -996,9 +1295,76 @@ export async function syncProductDeltaOrUpsert(
     updatedAt: new Date().toISOString(),
   };
 
-  const { error } = await client.from('pos_products').upsert(row, { onConflict: 'id' });
-  if (error) throw new Error(error.message);
-  return cloudId;
+  if (existingRow) {
+    // Actualizar metadatos SIN tocar `stock` para no pisar ventas paralelas
+    let updQuery = client.from('pos_products').update(baseMetadata).eq('id', targetId);
+    if (owner.email) updQuery = updQuery.eq('ownerEmail', owner.email);
+    const { error: updErr } = await updQuery;
+    if (updErr) throw new Error(updErr.message);
+
+    // Solo ajustar stock en Supabase si hubo variación explícita de inventario
+    if (typeof stockDelta === 'number' && !product.isRecipe && Math.abs(stockDelta) > 1e-6) {
+      await adjustProductStockAtomic(owner, targetId, stockDelta);
+    }
+    return targetId;
+  }
+
+  // Inserción nueva (solo cuando no existe en Supabase para este comercio)
+  const insertRow = {
+    id: targetId,
+    ...baseMetadata,
+    stock: Math.max(0, Number(product.stock || 0)),
+  };
+  const { error: insErr } = await client.from('pos_products').insert(insertRow);
+  if (insErr) {
+    if (insErr.code === '23505') {
+      const scopedId = `${targetId}_${owner.uid.slice(0, 8)}`.slice(0, 128);
+      const { error: retryErr } = await client
+        .from('pos_products')
+        .insert({ ...insertRow, id: scopedId });
+      if (retryErr) throw new Error(retryErr.message);
+      return scopedId;
+    }
+    throw new Error(insErr.message);
+  }
+  return targetId;
+}
+
+export async function seedProductsIfMissingInSupabase(
+  uid: string,
+  products: Product[]
+): Promise<number> {
+  const client = getSupabaseClient();
+  const owner = await resolveOwnerContext(uid);
+  if (!client || !owner.email || products.length === 0) return 0;
+
+  const { data: existingRows } = await client
+    .from('pos_products')
+    .select('id, code')
+    .eq('ownerEmail', owner.email);
+  const existingIds = new Set((existingRows || []).map((r) => String(r.id)));
+  const existingCodes = new Set(
+    (existingRows || []).map((r) => String(r.code || '').trim().toLowerCase()).filter(Boolean)
+  );
+
+  let inserted = 0;
+  for (const prod of products) {
+    const cId = prod.cloudId || (await productDocId(prod.code, prod.name));
+    const codeKey = String(prod.code || '').trim().toLowerCase();
+    if (existingIds.has(cId) || (codeKey && existingCodes.has(codeKey))) {
+      // Nunca modificar productos existentes en Supabase al restaurar/respaldar
+      continue;
+    }
+    try {
+      await syncProductDeltaOrUpsert(uid, { ...prod, cloudId: cId }, undefined, { isNewProduct: true });
+      existingIds.add(cId);
+      if (codeKey) existingCodes.add(codeKey);
+      inserted++;
+    } catch {
+      // skip duplicates
+    }
+  }
+  return inserted;
 }
 
 export async function recordSaleAtomically(
@@ -1021,6 +1387,7 @@ export async function recordSaleAtomically(
   if (existingSale) return sCloudId;
 
   const deltaByCloudId = new Map<string, number>();
+  const productNamesByCloudId = new Map<string, string>();
   const productCloudIdByLocalId = new Map<number, string>();
 
   for (const item of items) {
@@ -1034,13 +1401,32 @@ export async function recordSaleAtomically(
         const compProd = allProducts.find((p) => p.id === comp.productId);
         if (!compProd || compProd.isRecipe || compProd.isCombo) continue;
         const cId = compProd.cloudId || (await productDocId(compProd.code, compProd.name));
+        productNamesByCloudId.set(cId, compProd.name);
         deltaByCloudId.set(cId, (deltaByCloudId.get(cId) || 0) - comp.quantity * item.quantity);
       }
     } else {
+      productNamesByCloudId.set(pId, prod.name);
       deltaByCloudId.set(pId, (deltaByCloudId.get(pId) || 0) - item.quantity);
     }
   }
 
+  // 1) Verificar existencias vivas en Supabase ANTES de descontar o registrar venta
+  await verifyBatchStockAvailableInSupabase(owner, deltaByCloudId, productNamesByCloudId);
+
+  // 2) Descontar existencias atómicamente con CAS en Supabase (y rollback si falla en paralelo)
+  const appliedDeltas: Array<{ cloudId: string; delta: number; operationKey: string }> = [];
+  try {
+    for (const [cloudId, delta] of deltaByCloudId.entries()) {
+      const opKey = `${sCloudId}_${cloudId}`.slice(0, 128);
+      await adjustProductStockAtomic(owner, cloudId, delta, opKey);
+      appliedDeltas.push({ cloudId, delta, operationKey: opKey });
+    }
+  } catch (err) {
+    await rollbackAppliedStockDeltas(owner, appliedDeltas);
+    throw err;
+  }
+
+  // 3) Insertar venta e ítems (rollback del stock si el insert falla)
   const saleRow = {
     id: sCloudId,
     ownerEmail: owner.email,
@@ -1083,7 +1469,10 @@ export async function recordSaleAtomically(
   };
 
   const { error: saleError } = await client.from('pos_sales').insert(saleRow);
-  if (saleError) throw new Error(saleError.message);
+  if (saleError) {
+    await rollbackAppliedStockDeltas(owner, appliedDeltas);
+    throw new Error(saleError.message);
+  }
 
   if (items.length > 0) {
     const itemRows = items.map((item, idx) => ({
@@ -1101,10 +1490,6 @@ export async function recordSaleAtomically(
       .from('pos_sale_items')
       .upsert(itemRows, { onConflict: 'id' });
     if (itemsError) throw new Error(itemsError.message);
-  }
-
-  for (const [cloudId, delta] of deltaByCloudId.entries()) {
-    await adjustProductStockAtomic(owner, cloudId, delta, `${sCloudId}_${cloudId}`);
   }
 
   return sCloudId;
@@ -1218,6 +1603,7 @@ export async function recordDeliveryNoteAtomically(
   if (exists) return dnCloudId;
 
   const deltaMap = new Map<string, number>();
+  const productNamesByCloudId = new Map<string, string>();
   const pMap = new Map<number, string>();
   for (const it of items) {
     const prod = allProducts.find((p) => p.id === it.productId);
@@ -1225,8 +1611,23 @@ export async function recordDeliveryNoteAtomically(
     const pId = prod.cloudId || (await productDocId(prod.code, prod.name));
     pMap.set(prod.id, pId);
     if (!prod.isRecipe) {
+      productNamesByCloudId.set(pId, prod.name);
       deltaMap.set(pId, (deltaMap.get(pId) || 0) - it.quantity);
     }
+  }
+
+  await verifyBatchStockAvailableInSupabase(owner, deltaMap, productNamesByCloudId);
+
+  const appliedDeltas: Array<{ cloudId: string; delta: number; operationKey: string }> = [];
+  try {
+    for (const [cloudId, delta] of deltaMap.entries()) {
+      const opKey = `${dnCloudId}_${cloudId}`.slice(0, 128);
+      await adjustProductStockAtomic(owner, cloudId, delta, opKey);
+      appliedDeltas.push({ cloudId, delta, operationKey: opKey });
+    }
+  } catch (err) {
+    await rollbackAppliedStockDeltas(owner, appliedDeltas);
+    throw err;
   }
 
   const { error: dnErr } = await client.from('pos_delivery_notes').insert({
@@ -1248,7 +1649,10 @@ export async function recordDeliveryNoteAtomically(
     displayCurrency: note.displayCurrency,
     updatedAt: new Date().toISOString(),
   });
-  if (dnErr) throw new Error(dnErr.message);
+  if (dnErr) {
+    await rollbackAppliedStockDeltas(owner, appliedDeltas);
+    throw new Error(dnErr.message);
+  }
 
   if (items.length > 0) {
     const itemRows = items.map((it, idx) => ({
@@ -1264,10 +1668,6 @@ export async function recordDeliveryNoteAtomically(
       .from('pos_delivery_note_items')
       .upsert(itemRows, { onConflict: 'id' });
     if (itErr) throw new Error(itErr.message);
-  }
-
-  for (const [cloudId, delta] of deltaMap.entries()) {
-    await adjustProductStockAtomic(owner, cloudId, delta, `${dnCloudId}_${cloudId}`);
   }
 
   return dnCloudId;
@@ -1762,6 +2162,8 @@ export function startRealtimeSupabaseSync(
   callbacks: {
     onLicenseChange: (license: AccountLicense | null) => void;
     onAdminLicensesList: (licenses: AccountLicense[]) => void;
+    onCompanyProfileChange?: (profile: CloudCompanyProfile | null) => void;
+    onUsersChange?: (users: User[]) => void;
     onProductsChange?: (products: Product[]) => void;
     onSalesChange?: (sales: Sale[], saleItems: CloudSaleItemDoc[]) => void;
     onDeliveryNotesChange?: (notes: DeliveryNote[], noteItems: CloudDeliveryNoteItemDoc[]) => void;
@@ -1945,9 +2347,23 @@ export function startRealtimeSupabaseSync(
     }
   };
 
+  const loadCompanyProfile = async () => {
+    if (!callbacks.onCompanyProfileChange || stopped || !email) return;
+    const profile = await fetchCompanyProfileFromSupabase(user).catch(() => null);
+    if (!stopped) callbacks.onCompanyProfileChange(profile);
+  };
+
+  const loadPosUsers = async () => {
+    if (!callbacks.onUsersChange || stopped || !email) return;
+    const list = await fetchPosUsersFromSupabase(user).catch(() => []);
+    if (!stopped) callbacks.onUsersChange(list);
+  };
+
   // Carga inicial paralela
   void loadLicense();
   void loadAdminLicenses();
+  void loadCompanyProfile();
+  void loadPosUsers();
   void loadProducts();
   void loadSalesAndItems();
   void loadDeliveryNotesAndItems();
@@ -1963,6 +2379,16 @@ export function startRealtimeSupabaseSync(
       void loadLicense();
       void loadAdminLicenses();
     })
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'pos_company_profiles', filter: `ownerEmail=eq.${email}` },
+      () => void loadCompanyProfile()
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'pos_users', filter: `ownerEmail=eq.${email}` },
+      () => void loadPosUsers()
+    )
     .on(
       'postgres_changes',
       { event: '*', schema: 'public', table: 'pos_products', filter: `ownerEmail=eq.${email}` },
