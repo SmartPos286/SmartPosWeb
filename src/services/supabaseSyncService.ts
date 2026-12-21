@@ -1416,6 +1416,7 @@ export async function syncEncryptedBackupToSupabase(
 
   const row = {
     ownerEmail: email,
+    source: 'web',
     ownerUid: user.uid,
     encryptedPayload,
     formatVersion,
@@ -1428,7 +1429,7 @@ export async function syncEncryptedBackupToSupabase(
     updatedAt: nowIso,
   };
 
-  const { error } = await client.from('pos_backups').upsert(row, { onConflict: 'ownerEmail' });
+  const { error } = await client.from('pos_backups').upsert(row, { onConflict: 'ownerEmail,source' });
   if (error) throw new Error(error.message);
 
   return {
@@ -1446,9 +1447,9 @@ export async function syncEncryptedBackupToSupabase(
   };
 }
 
-export async function fetchLatestEncryptedBackupFromSupabase(
+export async function fetchEncryptedBackupFromSupabase(
   user: CloudUser,
-  _backupId = 'latest'
+  source: 'web' | 'app'
 ): Promise<DirectEncryptedBackupDoc | null> {
   const client = getSupabaseClient();
   const email = (user.email || '').trim().toLowerCase();
@@ -1457,16 +1458,27 @@ export async function fetchLatestEncryptedBackupFromSupabase(
     .from('pos_backups')
     .select('*')
     .eq('ownerEmail', email)
+    .eq('source', source)
     .maybeSingle();
   if (error || !data) return null;
   return mapRowToPosBackup(data);
 }
 
+export async function fetchLatestEncryptedBackupFromSupabase(
+  user: CloudUser,
+  _backupId = 'latest'
+): Promise<DirectEncryptedBackupDoc | null> {
+  return fetchEncryptedBackupFromSupabase(user, 'web');
+}
+
 export async function listEncryptedBackupsFromSupabase(
   user: CloudUser
 ): Promise<DirectEncryptedBackupMeta[]> {
-  const latest = await fetchLatestEncryptedBackupFromSupabase(user, 'latest');
-  return latest ? [latest] : [];
+  const rows = await Promise.all([
+    fetchEncryptedBackupFromSupabase(user, 'web'),
+    fetchEncryptedBackupFromSupabase(user, 'app'),
+  ]);
+  return rows.filter(Boolean) as DirectEncryptedBackupMeta[];
 }
 
 export async function deleteEncryptedBackupFromSupabase(
@@ -1476,7 +1488,11 @@ export async function deleteEncryptedBackupFromSupabase(
   const client = requireSupabaseClient();
   const email = (user.email || '').trim().toLowerCase();
   if (!email) return;
-  const { error } = await client.from('pos_backups').delete().eq('ownerEmail', email);
+  const { error } = await client
+    .from('pos_backups')
+    .delete()
+    .eq('ownerEmail', email)
+    .eq('source', 'web');
   if (error) throw new Error(error.message);
 }
 

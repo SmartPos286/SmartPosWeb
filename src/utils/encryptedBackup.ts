@@ -27,9 +27,9 @@ export const BACKUP_HEADER_V2 = 'CAJAPOS_ENC_GZIP_V2';
 const ACCOUNT_BACKUP_PASSPHRASE_KEY = 'smartpos286_account_backup_passphrase_v1';
 
 /**
- * Obtiene la passphrase de respaldo configurada por cuenta (localStorage)
- * o mediante variable de entorno VITE_BACKUP_SYNC_PASSPHRASE.
- * Nunca se incrusta ninguna clave literal en el código fuente.
+ * Passphrase de respaldo definida por el dueño de la cuenta.
+ * Vive solo en este equipo (localStorage). No hay valor por defecto ni
+ * variable de entorno: si el dueño no la definió, no se puede respaldar.
  */
 export function getAccountBackupPassphrase(): string {
   try {
@@ -38,8 +38,7 @@ export function getAccountBackupPassphrase(): string {
   } catch {
     // ignore storage access errors
   }
-  const envVal = (import.meta as any).env?.VITE_BACKUP_SYNC_PASSPHRASE;
-  return typeof envVal === 'string' && envVal.trim().length > 0 ? envVal.trim() : '';
+  return '';
 }
 
 export function setAccountBackupPassphrase(passphrase: string): void {
@@ -56,12 +55,14 @@ export function setAccountBackupPassphrase(passphrase: string): void {
 }
 
 /**
- * Solo para lectura temporal durante migración de respaldos antiguos (90 días).
- * Se lee exclusivamente desde VITE_LEGACY_BACKUP_PASSPHRASE (sin literal en código).
+ * Clave antigua conocida: la app la traía fija en el código, así que es pública.
+ * Solo se usa para INTENTAR ABRIR respaldos viejos, nunca para crear nuevos,
+ * y la interfaz avisa de que cualquiera que tenga el APK la conoce.
  */
+export const LEGACY_KNOWN_PASSPHRASE = 'CAJA_POS_SECURE_MASTER_SYNC_KEY_2026_V1';
+
 export function getLegacyBackupPassphraseForRead(): string {
-  const envVal = (import.meta as any).env?.VITE_LEGACY_BACKUP_PASSPHRASE;
-  return typeof envVal === 'string' && envVal.trim().length > 0 ? envVal.trim() : '';
+  return LEGACY_KNOWN_PASSPHRASE;
 }
 
 /** Parámetros criptográficos exactos */
@@ -401,7 +402,7 @@ async function deriveAesKey(passphrase: string, salt: Uint8Array): Promise<Crypt
   const keyString = passphrase ? passphrase.trim() : '';
   if (!keyString) {
     throw new Error(
-      'Falta la passphrase de cifrado de la cuenta. Configúrala en Ajustes o mediante VITE_BACKUP_SYNC_PASSPHRASE.'
+      'Falta la contraseña de respaldo de tu cuenta. Defínela en Ajustes antes de subir un respaldo.'
     );
   }
   const baseKey = await crypto.subtle.importKey(
