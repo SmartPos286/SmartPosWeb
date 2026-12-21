@@ -1390,7 +1390,16 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (state.settings.imprentaDigital?.enabled) {
         const settingsSnapshot = state.settings;
-        void emitFiscalSale({ settings: settingsSnapshot, sale: finalSale, items: newItems })
+        const fiscalCustomer = state.customers.find(
+          (c) => c.name.trim().toLowerCase() === (finalSale.customerName || '').trim().toLowerCase()
+        );
+        void emitFiscalSale({
+          settings: settingsSnapshot,
+          sale: finalSale,
+          items: newItems,
+          customerAddress: fiscalCustomer?.address,
+          customerPhone: fiscalCustomer?.phone,
+        })
           .then((result) => {
             if (result.status === 'OFF') return;
             setState((prev) => ({

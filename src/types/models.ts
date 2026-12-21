@@ -125,6 +125,15 @@ export interface Sale {
   fiscalConsultUrl?: string;
   fiscalStatus?: 'PENDIENTE' | 'EMITIDA' | 'FALLIDA';
   fiscalError?: string;
+  fiscalPrinterName?: string;
+  fiscalAuthorization?: string;
+  fiscalSerie?: string;
+  fiscalTipoDocumento?: string;
+  fiscalIssueDate?: string;
+  fiscalIssueTime?: string;
+  fiscalControlDate?: string;
+  fiscalControlTime?: string;
+  fiscalControlRange?: string;
 }
 
 export interface SaleItem {

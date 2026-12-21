@@ -402,7 +402,9 @@ async function renderSale(
   const rate = sale.rateBcv > 0.001 ? sale.rateBcv : 1;
   const fiscalControl = saleFiscalControlNumber(sale);
   const fiscalDoc = saleFiscalDocNumber(sale);
-  const fiscal = fiscalControl.length > 0 || fiscalDoc.length > 0;
+  // Solo es factura fiscal cuando la imprenta devolvio el numero de control:
+  // un numero de documento asignado sin emision confirmada sigue siendo interno.
+  const fiscal = fiscalControl.length > 0;
 
   let y = await drawHeader(
     ctx,
@@ -410,7 +412,7 @@ async function renderSale(
     {
       title: 'FACTURA',
       docNumber: pad8(sale.id),
-      controlNumber: fiscalControl || (fiscalDoc ? (fiscalDoc.includes('-') ? fiscalDoc : `00-${fiscalDoc}`) : 'No Fiscal'),
+      controlNumber: fiscalControl || 'No Fiscal',
       controlIsFiscal: fiscal,
       issueTimestamp: sale.timestamp,
       dueTimestamp: sale.creditDueDate > 0 ? sale.creditDueDate : sale.timestamp,

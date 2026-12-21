@@ -203,7 +203,7 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc: docSnap
             <div className="border-b border-dashed border-slate-300 pb-3 text-center">
               {doc.type === 'sale' && (
                 <p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-rose-700">
-                  {saleFiscalControlNumber(doc.sale) || saleFiscalDocNumber(doc.sale)
+                  {saleFiscalControlNumber(doc.sale)
                     ? `SENIAT - FACTURA FISCAL (${state.settings.fiscalPrinterBrand || 'FISCAL'})`
                     : 'SOLO USO INTERNO - NO VÁLIDO COMO FACTURA FISCAL'}
                 </p>

@@ -47,11 +47,17 @@ export async function nextFiscalNumber(ownerEmail: string): Promise<number | nul
   }
 }
 
-async function getImprentaToken(settings: StoreSettings): Promise<string | null> {
+/** Descarta el token en cache (la API lo invalida o expira antes de las 11 h). */
+export function clearImprentaToken(): void {
+  cachedToken = { token: '', baseUrl: '', at: 0 };
+}
+
+async function getImprentaToken(settings: StoreSettings, forceNew = false): Promise<string | null> {
   const config = settings.imprentaDigital;
   if (!config) return null;
   const baseUrl = config.baseUrl.trim();
-  const fresh = cachedToken.token && cachedToken.baseUrl === baseUrl && Date.now() - cachedToken.at < 11 * 60 * 60 * 1000;
+  const fresh =
+    !forceNew && cachedToken.token && cachedToken.baseUrl === baseUrl && Date.now() - cachedToken.at < 11 * 60 * 60 * 1000;
   if (fresh) return cachedToken.token;
   const auth = await authenticateImprenta(config);
   if (!auth.ok || !auth.token) return null;
@@ -70,6 +76,7 @@ export async function emitFiscalSale(params: {
   ownerEmail?: string;
   customerEmail?: string;
   customerPhone?: string;
+  customerAddress?: string;
 }): Promise<FiscalEmissionResult> {
   const { settings, sale, items } = params;
   const config = settings.imprentaDigital;
@@ -100,15 +107,25 @@ export async function emitFiscalSale(params: {
     };
   }
 
-  const result = await emitirFacturaFiscalImprenta({
-    config,
-    settings,
-    sale: withNumber,
-    items,
-    token,
-    customerEmail: params.customerEmail,
-    customerPhone: params.customerPhone,
-  });
+  const emitir = (authToken: string) =>
+    emitirFacturaFiscalImprenta({
+      config,
+      settings,
+      sale: withNumber,
+      items,
+      token: authToken,
+      customerEmail: params.customerEmail,
+      customerPhone: params.customerPhone,
+      customerAddress: params.customerAddress,
+    });
+
+  let result = await emitir(token);
+  // Token vencido o revocado: se descarta y se reintenta una vez con uno nuevo.
+  if (!result.ok && (result.status === 401 || result.status === 403)) {
+    clearImprentaToken();
+    const freshToken = await getImprentaToken(settings, true);
+    if (freshToken) result = await emitir(freshToken);
+  }
 
   if (result.ok) {
     return {
@@ -118,6 +135,15 @@ export async function emitFiscalSale(params: {
         fiscalControlNumber: result.numeroControl || '',
         fiscalConsultUrl: result.urlConsulta || '',
         fiscalStatus: 'EMITIDA',
+        fiscalPrinterName: result.imprenta || '',
+        fiscalAuthorization: result.autorizado || '',
+        fiscalSerie: result.serie || '',
+        fiscalTipoDocumento: result.tipoDocumento || '',
+        fiscalIssueDate: result.fechaAsignacion || '',
+        fiscalIssueTime: result.horaAsignacion || '',
+        fiscalControlDate: result.fechaAsignacionNumeroControl || '',
+        fiscalControlTime: result.horaAsignacionNumeroControl || '',
+        fiscalControlRange: result.rangoAsignado || '',
       },
       status: 'EMITIDA',
     };

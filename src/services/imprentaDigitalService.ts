@@ -1,4 +1,5 @@
 import type { ImprentaDigitalConfig, Sale, SaleItem, StoreSettings } from '../types/models';
+import { montoEnLetras } from '../utils/numberToWords';
 
 /**
  * Imprenta Digital: mismo contrato que usa la app Android
@@ -23,9 +24,20 @@ export interface ImprentaEmisionResult {
   numeroDocumento?: string;
   numeroControl?: string;
   urlConsulta?: string;
+  /** Datos de asignacion que devuelve la imprenta y que el documento fiscal muestra. */
+  imprenta?: string;
+  autorizado?: string;
+  serie?: string;
+  tipoDocumento?: string;
+  fechaAsignacion?: string;
+  horaAsignacion?: string;
+  fechaAsignacionNumeroControl?: string;
+  horaAsignacionNumeroControl?: string;
+  rangoAsignado?: string;
   raw?: unknown;
   error?: string;
   kind?: ImprentaErrorKind;
+  status?: number;
 }
 
 export interface ImprentaEstadoResult {
@@ -150,7 +162,9 @@ export async function authenticateImprenta(config: ImprentaDigitalConfig): Promi
   const body = (res.data || {}) as Record<string, unknown>;
   const token = body.token ?? body.accessToken ?? body.access_token ?? body['access-token'];
   if (!token || String(token).trim().length === 0) {
-    return { ok: false, error: 'La API respondió sin token de acceso.', kind: 'sin_confirmar' };
+    const validaciones = Array.isArray(body.validaciones) ? (body.validaciones as unknown[]).map((v) => String(v)) : [];
+    const mensaje = validaciones[0] || String(body.mensaje || 'La API respondio sin token de acceso.');
+    return { ok: false, error: mensaje, kind: String(body.codigo || '') === '203' ? 'rechazada' : 'sin_confirmar' };
   }
   return { ok: true, token: String(token).trim() };
 }
@@ -163,6 +177,7 @@ export function buildDocumentoElectronico(params: {
   numeroDocumento: string;
   customerEmail?: string;
   customerPhone?: string;
+  customerAddress?: string;
 }): Record<string, unknown> {
   const { settings, sale, items, numeroDocumento } = params;
   const rate = sale.rateBcv > 0.001 ? sale.rateBcv : 1;
@@ -205,7 +220,7 @@ export function buildDocumentoElectronico(params: {
       indicadorBienoServicio: '1',
       descripcion: item.productName.slice(0, 200),
       cantidad: String(item.quantity),
-      unidadMedida: 'UNT',
+      unidadMedida: 'UND',
       precioUnitario: money(baseUnitaria * rate, 4),
       descuentoMonto: money(descuentoLinea * rate),
       recargoMonto: '0.00',
@@ -298,7 +313,7 @@ export function buildDocumentoElectronico(params: {
           tipoIdentificacion,
           numeroIdentificacion,
           razonSocial: sale.customerName || 'Cliente Consumidor Final',
-          direccion: 'Dirección del Cliente',
+          direccion: (params.customerAddress || '').trim() || 'Venezuela',
           pais: 'VE',
           notificar: 'Si',
           telefono: phone ? [phone] : [],
@@ -314,7 +329,7 @@ export function buildDocumentoElectronico(params: {
           totalIVA: money(ivaTotalBs),
           montoTotalConIVA: money(totalFiscalBs),
           totalAPagar: money(totalFiscalBs),
-          montoEnLetras: 'Total en bolívares según factura fiscal',
+          montoEnLetras: montoEnLetras(totalFiscalBs),
           impuestosSubtotal: [
             {
               codigoTotalImp: 'G',
@@ -323,6 +338,7 @@ export function buildDocumentoElectronico(params: {
               valorTotalImp: money(ivaTotalBs),
             },
           ],
+          otrosImpuestosSubtotal: null,
           formasPago,
         },
       },
@@ -344,6 +360,7 @@ export async function emitirFacturaFiscalImprenta(params: {
   token: string;
   customerEmail?: string;
   customerPhone?: string;
+  customerAddress?: string;
 }): Promise<ImprentaEmisionResult> {
   const { config, sale } = params;
   const numeroDocumento = (sale as unknown as { fiscalDocNumber?: string }).fiscalDocNumber?.trim() || '';
@@ -357,10 +374,11 @@ export async function emitirFacturaFiscalImprenta(params: {
     numeroDocumento,
     customerEmail: params.customerEmail,
     customerPhone: params.customerPhone,
+    customerAddress: params.customerAddress,
   });
   const res = await callImprentaProxy('Emision', config.baseUrl.trim(), payload, params.token);
   if (!res.ok) {
-    return { ok: false, error: res.error, kind: kindForStatus(res.status), raw: res.data };
+    return { ok: false, error: res.error, kind: kindForStatus(res.status), raw: res.data, status: res.status };
   }
   // La API responde HTTP 200 incluso cuando rechaza el documento: el veredicto
   // esta en "codigo" y en "validaciones" (p. ej. 203 + error 1006). Sin esto un
@@ -373,7 +391,9 @@ export async function emitirFacturaFiscalImprenta(params: {
   if (codigo && codigo !== '200') {
     const validaciones = Array.isArray(data.validaciones) ? (data.validaciones as unknown[]).map((v) => String(v)) : [];
     const mensaje = validaciones[0] || String(data.mensaje || 'La imprenta digital rechazo el documento.');
-    return { ok: false, error: mensaje, kind: 'rechazada', raw: res.data };
+    // 203 es rechazo con validaciones (la documentacion solo define 200 y 203).
+    // Cualquier otro codigo se deja como "sin confirmar" para reintentar.
+    return { ok: false, error: mensaje, kind: codigo === '203' ? 'rechazada' : 'sin_confirmar', raw: res.data, status: res.status };
   }
   if (!resultado) {
     return {
@@ -383,12 +403,23 @@ export async function emitirFacturaFiscalImprenta(params: {
       raw: res.data,
     };
   }
+  const texto = (v: unknown) => (v === undefined || v === null ? '' : String(v).trim());
   return {
     ok: true,
     numeroDocumento: leerNumeroDeRespuesta(res.data) || numeroDocumento,
     numeroControl: leerNumeroControlDeRespuesta(res.data),
     urlConsulta: leerUrlConsulta(res.data),
+    imprenta: texto(resultado.imprentaDigital),
+    autorizado: texto(resultado.autorizado),
+    serie: texto(resultado.serie),
+    tipoDocumento: texto(resultado.tipoDocumento),
+    fechaAsignacion: texto(resultado.fechaAsignacion),
+    horaAsignacion: texto(resultado.horaAsignacion),
+    fechaAsignacionNumeroControl: texto(resultado.fechaAsignacionNumeroControl),
+    horaAsignacionNumeroControl: texto(resultado.horaAsignacionNumeroControl),
+    rangoAsignado: texto(resultado.rangoAsignado),
     raw: res.data,
+    status: res.status,
   };
 }
 
