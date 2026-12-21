@@ -2,6 +2,13 @@ import type { ImprentaDigitalConfig, Sale, SaleItem, StoreSettings } from '../ty
 import { montoEnLetras } from '../utils/numberToWords';
 
 /**
+ * NOTA (auditoria contra la coleccion Postman de la imprenta): el flujo documentado
+ * para amarrar el numero de control al numero de documento es /AsignarNumeraciones
+ * antes de /Emision. Hoy no se usa: cada cliente tiene su propia cuenta de imprenta
+ * y su propia numeracion, y el contador por cuenta alcanza. Si alguna imprenta de
+ * cliente rechaza un documento por duplicado, el siguiente paso es ese endpoint
+ * (reservar un rango por cuenta) y no tocar el contador.
+ *
  * Imprenta Digital: mismo contrato que usa la app Android
  * (app/src/main/java/com/example/data/repository/ImprentaDigitalRepository.kt).
  *
@@ -244,7 +251,7 @@ export function buildDocumentoElectronico(params: {
       forma: '01',
       monto: money(Math.max(0, sale.paymentCashUsd * rate - sale.igtfBs)),
       moneda: 'VES',
-      tipoCambio: money(rate, 4),
+      tipoCambio: '0.0000',
     });
   }
   if (sale.paymentMobileBs > 0.001) {
@@ -274,7 +281,7 @@ export function buildDocumentoElectronico(params: {
       forma: '01',
       monto: money(totalFiscalBs),
       moneda: 'VES',
-      tipoCambio: money(rate, 4),
+      tipoCambio: '0.0000',
     });
   }
 
@@ -282,11 +289,13 @@ export function buildDocumentoElectronico(params: {
   const firstChar = rawDoc.slice(0, 1).toUpperCase();
   const tipoIdentificacion = ['V', 'E', 'J', 'G', 'P'].includes(firstChar) ? firstChar : 'V';
   const numeroIdentificacion = rawDoc.replace(/\D/g, '') || '12345678';
-  const email =
-    (params.customerEmail || '').trim() ||
-    (settings.licensedClientEmail || '').trim() ||
-    'facturacion@cajapos.com';
+  // La imprenta espera el correo del comprador. Nunca el del dueno de la cuenta
+  // ni uno fijo: si el cliente no tiene correo, se manda la lista vacia.
+  const email = (params.customerEmail || '').trim();
   const phone = (params.customerPhone || '').trim();
+  // Venta a credito: la imprenta pide tipoDePago CREDITO y la fecha de vencimiento del credito.
+  const esCredito = (sale.paymentCreditUsd || 0) > 0.001 && sale.creditDueDate > 0;
+  const fechaVencimiento = esCredito ? fechaEmision(sale.creditDueDate) : fecha;
 
   return {
     documentoElectronico: {
@@ -296,9 +305,9 @@ export function buildDocumentoElectronico(params: {
           numeroDocumento,
           tipoTransaccion: '01',
           fechaEmision: fecha,
-          fechaVencimiento: fecha,
+          fechaVencimiento: fechaVencimiento,
           horaEmision: hora,
-          tipoDePago: 'Inmediato',
+          tipoDePago: esCredito ? 'CREDITO' : 'Inmediato',
           serie: '',
           sucursal: '0001',
           tipoDeVenta: 'Interna',
@@ -317,7 +326,7 @@ export function buildDocumentoElectronico(params: {
           pais: 'VE',
           notificar: 'Si',
           telefono: phone ? [phone] : [],
-          correo: [email],
+          correo: email ? [email] : [],
         },
         totales: {
           nroItems: String(items.length),
