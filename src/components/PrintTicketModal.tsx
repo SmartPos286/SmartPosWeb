@@ -12,6 +12,7 @@ import {
   buildTicketFiles,
   canShareFiles,
   downloadTicketFile,
+  saleFiscalDocNumber,
   shareTicketFiles,
   type TicketFiles,
 } from '../utils/ticketImage';
@@ -192,7 +193,7 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
             <div className="border-b border-dashed border-slate-300 pb-3 text-center">
               {doc.type === 'sale' && (
                 <p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-rose-700">
-                  {state.settings.isFiscalMode
+                  {saleFiscalDocNumber(doc.sale)
                     ? `SENIAT - FACTURA FISCAL (${state.settings.fiscalPrinterBrand || 'FISCAL'})`
                     : 'SOLO USO INTERNO - NO VÁLIDO COMO FACTURA FISCAL'}
                 </p>

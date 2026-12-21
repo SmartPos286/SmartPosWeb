@@ -38,6 +38,12 @@ function qty(v: number): string {
   return n.toFixed(2);
 }
 
+/** Número de documento fiscal de la venta. La web no lo asigna hoy: solo existe si la venta lo trae. */
+export function saleFiscalDocNumber(sale: Sale): string {
+  const raw = (sale as unknown as { fiscalDocNumber?: string }).fiscalDocNumber;
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
 function pad8(n: number): string {
   return String(Math.trunc(Math.abs(n))).padStart(8, '0');
 }
@@ -388,7 +394,8 @@ async function renderSale(
   contact: { phone?: string; address?: string; email?: string }
 ): Promise<number> {
   const rate = sale.rateBcv > 0.001 ? sale.rateBcv : 1;
-  const fiscal = Boolean(settings.isFiscalMode) || Boolean(settings.imprentaDigital?.enabled);
+  const fiscalDoc = saleFiscalDocNumber(sale);
+  const fiscal = fiscalDoc.length > 0;
 
   let y = await drawHeader(
     ctx,
@@ -396,8 +403,8 @@ async function renderSale(
     {
       title: 'FACTURA',
       docNumber: pad8(sale.id),
-      controlNumber: 'No Fiscal',
-      controlIsFiscal: false,
+      controlNumber: fiscal ? (fiscalDoc.includes('-') ? fiscalDoc : `00-${fiscalDoc}`) : 'No Fiscal',
+      controlIsFiscal: fiscal,
       issueTimestamp: sale.timestamp,
       dueTimestamp: sale.creditDueDate > 0 ? sale.creditDueDate : sale.timestamp,
       operationCode: sale.cashRegisterNumber || settings.cashRegisterNumber || '01',
