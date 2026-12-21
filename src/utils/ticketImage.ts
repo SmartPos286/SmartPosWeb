@@ -51,7 +51,10 @@ function dateOnly(ts: number): string {
 function timeOnly(ts: number): string {
   if (!ts || ts <= 0) return '—';
   const d = new Date(ts);
-  return d.toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
+  const hours = d.getHours();
+  const suffix = hours >= 12 ? 'PM' : 'AM';
+  const h12 = hours % 12 || 12;
+  return `${String(h12).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')} ${suffix}`;
 }
 
 function setFont(ctx: CanvasRenderingContext2D, size: number, bold = false, family = SANS) {
@@ -766,14 +769,15 @@ async function renderQuote(
     barTop + 25
   );
 
-  let footerTop = barTop + 38 + 16;
+  let footerTop = barTop + 38 + 18;
   if (quote.notesOrConditions) {
     setFont(ctx, 13.5, false);
     ctx.fillStyle = MUTED;
     ctx.textAlign = 'left';
     const noteLines = wrapLines(ctx, `Observaciones: ${quote.notesOrConditions}`, RIGHT - PAD, 3);
-    noteLines.forEach((line, idx) => ctx.fillText(line, PAD, bottomStart + 24 + idx * 19));
-    footerTop = Math.max(footerTop, bottomStart + 24 + noteLines.length * 19 + 16);
+    footerTop += 8;
+    noteLines.forEach((line, idx) => ctx.fillText(line, PAD, footerTop + idx * 19));
+    footerTop += noteLines.length * 19 + 10;
   }
 
   return drawFooter(
@@ -917,8 +921,8 @@ async function renderDeliveryNote(
     ctx.fillStyle = MUTED;
     ctx.textAlign = 'left';
     const obsLines = wrapLines(ctx, `Observaciones: ${note.reasonOrObservation}`, RIGHT - PAD, 2);
-    obsLines.forEach((line, idx) => ctx.fillText(line, PAD, bottomStart + 24 + idx * 19));
-    footerTop = Math.max(footerTop, bottomStart + 24 + obsLines.length * 19 + 16);
+    obsLines.forEach((line, idx) => ctx.fillText(line, PAD, footerTop + idx * 19));
+    footerTop += obsLines.length * 19 + 10;
   }
 
   return drawFooter(
