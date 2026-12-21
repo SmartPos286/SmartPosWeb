@@ -14,7 +14,6 @@
     "@supabase/supabase-js": "^2.120.1",
     "core-js": "^3.51.0",
     "express": "^5.1.0",
-    "firebase": "^13.4.0",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
     "lucide-react": "^1.77.0",
@@ -23,7 +22,6 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.25.0",
-    "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@tailwindcss/vite": "^4.2.1",
     "@types/express": "^5.0.2",
     "@types/node": "^22.15.0",

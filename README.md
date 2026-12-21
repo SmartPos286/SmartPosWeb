@@ -14,21 +14,32 @@ Plataforma integral de punto de venta (POS), inventario, contabilidad fiscal ven
 
 ## Acceso y Autenticación
 
-El ingreso a la aplicación es **obligatorio mediante Google Sign-In** (Firebase Auth) seguido de la verificación de licencia en Firestore (`account_licenses`):
+El ingreso a la aplicación es **obligatorio mediante Supabase Auth** (correo y contraseña) seguido de la verificación de licencia en la tabla `public.account_licenses`:
 
-1. **Paso 1 — Cuenta Google y Licencia**: Inicia sesión con tu cuenta Google verificada. Solo acceden usuarios con una licencia activa en `account_licenses` o administradores registrados en `/admins/{uid}`. Si no existe licencia o está inactiva/vencida, el acceso es rechazado automáticamente.
+1. **Paso 1 — Cuenta Supabase y Licencia**: Inicia sesión o regístrate con tu correo y contraseña. Solo acceden usuarios con una licencia activa en `public.account_licenses` o administradores registrados en `public.admins`. Si no existe licencia o está inactiva/vencida, el acceso es rechazado automáticamente.
 2. **Paso 2 — Operador Local del POS**: Una vez validada la licencia, ingresa con tu usuario y PIN local. En una caja nueva sin operadores, el sistema solicita crear el primer usuario `ADMIN` local (no existen usuarios ni PINes por defecto en el código).
 
 ## Variables de Entorno
 
-Copia `.env.example` y configura en el servidor:
+Copia `.env.example` y configura en el servidor / entorno:
 
 - `GEMINI_API_KEY`: Clave de API de Google Gemini (usada exclusivamente en el backend Express para `/api/gemini/*`).
-- `VITE_FIREBASE_FIRESTORE_DATABASE_ID`: ID real de Firestore (`ai-studio-android-cajapos-9575fbef-8e43-46f9-8f4a-798a9b59d5bf`). Debe coincidir con `firebase-applet-config.json`.
-- `VITE_SUPABASE_ENTORNO`: Entorno del catálogo SmartList286 (`prod` por defecto). **Solo cuando vale `dev` y la URL no corresponde al proyecto de producción (`rpldrdopicbyunuulgnh`)** se habilitan escrituras, borrados y subida de fotos en Supabase.
-- `VITE_SUPABASE_URL` / `VITE_SUPABASE_KEY`: URL y clave pública `anon` (nunca `service_role`) de un proyecto Supabase de pruebas que cuente con las tablas `negocios`, `productos` y el bucket Storage `catalogo`.
+- `VITE_SUPABASE_MAIN_URL` / `VITE_SUPABASE_MAIN_KEY`: URL y clave pública `anon` (nunca `service_role`) del proyecto Supabase principal (Auth, PostgREST, Realtime y respaldos cifrados). Si se omiten, se reutilizan `VITE_SUPABASE_URL` / `VITE_SUPABASE_KEY`.
+- `VITE_SUPABASE_ENTORNO`: Entorno del catálogo SmartList286 (`prod` por defecto). **Solo cuando vale `dev` y la URL no corresponde al proyecto de producción (`rpldrdopicbyunuulgnh`)** se habilitan escrituras, borrados y subida de fotos en el catálogo.
+- `VITE_SUPABASE_URL` / `VITE_SUPABASE_KEY`: URL y clave pública `anon` del proyecto Supabase de catálogo SmartList286 (tablas `negocios`, `productos` y bucket Storage `catalogo`).
 - `VITE_BACKUP_SYNC_PASSPHRASE`: Passphrase por cuenta para cifrar/descifrar respaldos AES-256-GCM (opcionalmente `VITE_LEGACY_BACKUP_PASSPHRASE` durante migración de 90 días).
 - `PORT`: Puerto del servidor HTTP (por defecto `3000`).
+
+### Configuración de Base de Datos Supabase
+
+1. Abre el SQL Editor en tu proyecto de Supabase.
+2. Ejecuta el contenido completo de `supabase/schema.sql`.
+3. Crea tu cuenta desde la pantalla de inicio de sesión (o en Supabase Auth) y luego registra tu UUID como administrador global:
+   ```sql
+   insert into public.admins (user_id, email)
+   values ('TU_AUTH_USER_UUID', 'tu-correo@ejemplo.com')
+   on conflict (user_id) do nothing;
+   ```
 
 ## Scripts
 
@@ -42,7 +53,7 @@ npm run lint     # Ejecuta ESLint
 
 ## Verificación de Ventas Simultáneas (Multi-caja)
 
-1. Abre SmartPOS286 en **dos pestañas** o **dos dispositivos** con la misma cuenta Google y una licencia activa.
+1. Abre SmartPOS286 en **dos pestañas** o **dos dispositivos** con la misma cuenta Supabase y una licencia activa.
 2. Verifica que el mismo producto tenga por ejemplo `stock = 10` en ambas terminales.
 3. Registra simultáneamente una venta de `2` unidades en la Terminal A y una venta de `3` unidades en la Terminal B.
 4. Confirma que ninguna venta se sobrescribe ni desaparece: ambas terminales deben mostrar **las dos facturas** con IDs canónicos únicos (`sale_<timestamp>_<cents>_<deviceId>_<seq>`).

@@ -1,12 +1,12 @@
-import type { User as FirebaseUser } from 'firebase/auth';
+import type { CloudUser } from './supabaseClient';
 import {
-  syncEncryptedBackupToFirestore,
-  fetchLatestEncryptedBackupFromFirestore,
-  listEncryptedBackupsFromFirestore,
-  deleteEncryptedBackupFromFirestore,
+  syncEncryptedBackupToSupabase as syncEncryptedBackupToFirestore,
+  fetchLatestEncryptedBackupFromSupabase as fetchLatestEncryptedBackupFromFirestore,
+  listEncryptedBackupsFromSupabase as listEncryptedBackupsFromFirestore,
+  deleteEncryptedBackupFromSupabase as deleteEncryptedBackupFromFirestore,
   type DirectEncryptedBackupMeta,
   type DirectEncryptedBackupDoc,
-} from '../firebase';
+} from './supabaseSyncService';
 import {
   buildEncryptedPosBackupPackage,
   decryptPayloadToPackage,
@@ -67,15 +67,15 @@ export class EncryptedBackupCloudService {
    * Sube y actualiza el respaldo encriptado en Firestore (documento 'latest')
    */
   public static async uploadLatestBackup(
-    user: FirebaseUser,
+    user: CloudUser,
     state: AppStatePayload,
-    passphrase = getAccountBackupPassphrase(),
+    _passphrase = getAccountBackupPassphrase(),
     formatVersion: 1 | 2 = 2,
     deviceInfo?: { deviceId?: string; deviceModel?: string }
   ): Promise<CloudBackupServiceResponse> {
     try {
       if (!user) {
-        return { ok: false, error: 'Usuario no autenticado en Firebase.' };
+        return { ok: false, error: 'Usuario no autenticado en Supabase.' };
       }
 
       const pkg = buildEncryptedPosBackupPackage(state, formatVersion);
@@ -93,20 +93,20 @@ export class EncryptedBackupCloudService {
   }
 
   /**
-   * Descarga el documento 'latest' desde Firestore y lo descifra utilizando AES-256-GCM + PBKDF2
+   * Descarga el respaldo 'latest' desde Supabase y lo descifra utilizando AES-256-GCM + PBKDF2
    */
   public static async downloadAndDecryptLatestBackup(
-    user: FirebaseUser,
+    user: CloudUser,
     passphrase = getAccountBackupPassphrase()
   ): Promise<{ ok: boolean; error?: string; pkg?: EncryptedPosBackupPackage; doc?: DirectEncryptedBackupDoc }> {
     try {
       if (!user) {
-        return { ok: false, error: 'Usuario no autenticado en Firebase.' };
+        return { ok: false, error: 'Usuario no autenticado en Supabase.' };
       }
 
       const docSnap = await fetchLatestEncryptedBackupFromFirestore(user, 'latest');
       if (!docSnap || !docSnap.encryptedPayload) {
-        return { ok: false, error: 'No se encontró el respaldo "latest" en Firestore para este usuario.' };
+        return { ok: false, error: 'No se encontró el respaldo "latest" en Supabase para este usuario.' };
       }
 
       const pkg = await decryptPayloadToPackage(docSnap.encryptedPayload, passphrase);
@@ -120,7 +120,7 @@ export class EncryptedBackupCloudService {
   /**
    * Obtiene la lista completa de respaldos encriptados disponibles en la cuenta
    */
-  public static async listBackups(user: FirebaseUser): Promise<DirectEncryptedBackupMeta[]> {
+  public static async listBackups(user: CloudUser): Promise<DirectEncryptedBackupMeta[]> {
     if (!user) return [];
     try {
       return await listEncryptedBackupsFromFirestore(user);
@@ -132,7 +132,7 @@ export class EncryptedBackupCloudService {
   /**
    * Elimina un respaldo específico o 'latest'
    */
-  public static async deleteBackup(user: FirebaseUser, backupId = 'latest'): Promise<boolean> {
+  public static async deleteBackup(user: CloudUser, backupId = 'latest'): Promise<boolean> {
     if (!user) return false;
     try {
       await deleteEncryptedBackupFromFirestore(user, backupId);

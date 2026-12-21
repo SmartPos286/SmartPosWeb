@@ -8,6 +8,7 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Mail,
   Moon,
   ShieldCheck,
   Sun,
@@ -29,9 +30,15 @@ export const LoginScreen: React.FC = () => {
     licenseAccessState,
     isVerifyingLicense,
     authGateError,
-    signInWithGoogleLicenseGate,
+    signInWithSupabaseLicenseGate,
+    signUpWithSupabaseLicenseGate,
     signOutGoogleLicenseGate,
   } = usePos();
+
+  const [authMode, setAuthMode] = useState<'SIGN_IN' | 'SIGN_UP'>('SIGN_IN');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   const [username, setUsername] = useState('');
   const [pin, setPin] = useState('');
@@ -40,6 +47,15 @@ export const LoginScreen: React.FC = () => {
 
   const isLicenseVerified = licenseAccessState === 'GRANTED' && Boolean(firebaseUser);
   const needsFirstAdminSetup = isLicenseVerified && state.users.length === 0;
+
+  const handleSubmitSupabaseAuth = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (authMode === 'SIGN_UP') {
+      void signUpWithSupabaseLicenseGate(email, password);
+    } else {
+      void signInWithSupabaseLicenseGate(email, password);
+    }
+  };
 
   const handleSubmitPin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -97,15 +113,15 @@ export const LoginScreen: React.FC = () => {
           </div>
         </div>
 
-        {/* Step 1: Mandatory Google Sign-In & License Verification */}
+        {/* Step 1: Mandatory Supabase Auth & License Verification */}
         {!isLicenseVerified ? (
-          <div className="space-y-4 p-6">
+          <form onSubmit={handleSubmitSupabaseAuth} className="space-y-4 p-6">
             <div className="space-y-1 text-center">
               <h2 className="text-base font-extrabold text-slate-900 dark:text-slate-100">
-                Inicio de Sesión Obligatorio
+                {authMode === 'SIGN_IN' ? 'Inicio de Sesión con Supabase' : 'Crear Cuenta en Supabase'}
               </h2>
               <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-300">
-                Inicia sesión con tu cuenta de Google autorizada. Validaremos automáticamente tu licencia en Firestore antes de permitir el ingreso.
+                Ingresa con tu correo autorizado. Validaremos automáticamente tu licencia en Supabase antes de permitir el acceso.
               </p>
             </div>
 
@@ -122,10 +138,54 @@ export const LoginScreen: React.FC = () => {
               </div>
             )}
 
+            <div>
+              <label className="mb-1 block text-xs font-bold text-slate-600 dark:text-slate-300">
+                Correo electrónico
+              </label>
+              <div className="relative">
+                <Mail className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                  autoFocus
+                  autoComplete="email"
+                  placeholder="correo@tuempresa.com"
+                  className="w-full rounded-xl border border-slate-300 bg-slate-50 py-2.5 pl-10 pr-3 text-sm font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-bold text-slate-600 dark:text-slate-300">
+                Contraseña
+              </label>
+              <div className="relative">
+                <Lock className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                  minLength={6}
+                  autoComplete={authMode === 'SIGN_IN' ? 'current-password' : 'new-password'}
+                  placeholder="Mínimo 6 caracteres"
+                  className="w-full rounded-xl border border-slate-300 bg-slate-50 py-2.5 pl-10 pr-10 text-sm font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((s) => !s)}
+                  className="absolute right-3 top-2.5 rounded p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
             <button
-              type="button"
+              type="submit"
               disabled={isVerifyingLicense}
-              onClick={() => void signInWithGoogleLicenseGate()}
               className="flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 px-4 py-3 text-sm font-extrabold text-white shadow-lg transition hover:opacity-95 disabled:opacity-60"
             >
               {isVerifyingLicense ? (
@@ -134,37 +194,26 @@ export const LoginScreen: React.FC = () => {
                   <span>Verificando licencia...</span>
                 </>
               ) : (
-                <>
-                  <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      fill="#FFFFFF"
-                      d="M21.35 11.1h-9.18v2.98h5.27c-.23 1.24-.92 2.29-1.97 3v2.48h3.18c1.86-1.71 2.93-4.24 2.93-7.24 0-.42-.04-.83-.1-1.22z"
-                    />
-                    <path
-                      fill="#FFFFFF"
-                      fillOpacity="0.88"
-                      d="M12.17 22c2.66 0 4.89-.88 6.52-2.44l-3.18-2.48c-.88.59-2 .94-3.34.94-2.57 0-4.75-1.74-5.53-4.08H3.35v2.56C4.97 19.72 8.31 22 12.17 22z"
-                    />
-                    <path
-                      fill="#FFFFFF"
-                      fillOpacity="0.72"
-                      d="M6.64 13.94a5.98 5.98 0 0 1 0-3.88V7.5H3.35a10 10 0 0 0 0 9l3.29-2.56z"
-                    />
-                    <path
-                      fill="#FFFFFF"
-                      fillOpacity="0.95"
-                      d="M12.17 5.98c1.45 0 2.75.5 3.77 1.48l2.83-2.83C17.05 3.04 14.83 2 12.17 2 8.31 2 4.97 4.28 3.35 7.5l3.29 2.56c.78-2.34 2.96-4.08 5.53-4.08z"
-                    />
-                  </svg>
-                  <span>{authGateError ? 'Intentar con otra cuenta Google' : 'Iniciar Sesión con Google'}</span>
-                </>
+                <span>{authMode === 'SIGN_IN' ? 'Iniciar Sesión con Supabase' : 'Registrar Cuenta'}</span>
               )}
             </button>
+
+            <div className="text-center">
+              <button
+                type="button"
+                onClick={() => setAuthMode((m) => (m === 'SIGN_IN' ? 'SIGN_UP' : 'SIGN_IN'))}
+                className="text-xs font-bold text-indigo-600 hover:underline dark:text-sky-400"
+              >
+                {authMode === 'SIGN_IN'
+                  ? '¿No tienes cuenta? Solicitar registro'
+                  : '¿Ya tienes cuenta? Iniciar sesión'}
+              </button>
+            </div>
 
             <p className="text-center text-[11px] text-slate-400 dark:text-slate-400">
               Si tu cuenta no tiene una licencia activa, el sistema rechazará el inicio de sesión automáticamente.
             </p>
-          </div>
+          </form>
         ) : (
           /* Step 2: License Verified -> Internal POS Operator PIN Login */
           <div className="space-y-4 p-6">
@@ -184,7 +233,7 @@ export const LoginScreen: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void signOutGoogleLicenseGate()}
-                title="Cambiar cuenta Google"
+                title="Cambiar cuenta Supabase"
                 className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-emerald-600/30 px-2 py-1 text-[10px] font-bold hover:bg-emerald-500/15"
               >
                 <LogOut className="h-3 w-3" />

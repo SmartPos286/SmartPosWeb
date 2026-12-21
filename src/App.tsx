@@ -39,7 +39,7 @@ const MainRouter: React.FC = () => {
           <div className="mx-auto mb-4 h-10 w-10 animate-spin rounded-full border-4 border-indigo-500 border-t-transparent" />
           <h2 className="text-base font-extrabold">Verificando sesión y licencia...</h2>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-300">
-            Validando acceso en Firebase Firestore
+            Validando acceso en Supabase
           </p>
         </div>
         <ToastContainer />

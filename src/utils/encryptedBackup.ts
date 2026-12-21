@@ -72,7 +72,7 @@ export const IV_BYTES_LENGTH = 12;
 export const AUTH_TAG_BYTES_LENGTH = 16;
 export const HEADER_BYTES_LENGTH = 19;
 
-/** Límite máximo de caracteres Base64 permitido por firestore.rules / Android */
+/** Límite máximo de caracteres Base64 permitido para respaldos nube / Android */
 export const MAX_ENCRYPTED_PAYLOAD_CHARS = 950_000;
 
 /**

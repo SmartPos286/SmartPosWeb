@@ -25,7 +25,8 @@ import {
   Upload,
 } from 'lucide-react';
 import { usePos } from '../context/PosContext';
-import { FIREBASE_PROJECT_INFO, sanitizeInstanceId } from '../firebase';
+import { SUPABASE_PROJECT_INFO } from '../services/supabaseClient';
+import { sanitizeInstanceId } from '../services/supabaseSyncService';
 import { authenticateImprenta } from '../services/imprentaDigitalService';
 import type { ImprentaDigitalConfig } from '../types/models';
 import { downloadBinaryFile, downloadTextFile } from '../utils/csvInventory';
@@ -630,16 +631,16 @@ export const SettingsScreen: React.FC = () => {
         </div>
       </div>
 
-      {/* Admin-only Google Sign-In, Cloud Instances (Firestore) & Private Google Drive Backup */}
+      {/* Admin-only Supabase Auth, Cloud Instances & Encrypted Backups */}
       {isAdminProfile ? (
         <div className="grid gap-4 lg:grid-cols-2">
-          {/* Google Sign-In, Firebase & Multi-Instance Backups */}
+          {/* Supabase & Multi-Instance Backups */}
           <div className="space-y-4 rounded-2xl border border-slate-300/60 bg-white/95 p-5 text-xs shadow-sm dark:border-slate-700 dark:bg-[#1E2D48]">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-700">
               <div className="flex items-center gap-2">
                 <Cloud className="h-5 w-5 text-sky-500" />
                 <div>
-                  <h3 className="text-sm font-extrabold">Google, Firebase e Instancias en la Nube</h3>
+                  <h3 className="text-sm font-extrabold">Supabase e Instancias en la Nube</h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     Exclusivo Administrador ({currentUser?.username})
                   </p>
@@ -659,12 +660,14 @@ export const SettingsScreen: React.FC = () => {
 
             <div className="grid gap-1.5 rounded-xl bg-slate-100/80 p-3 font-mono-num text-[11px] dark:bg-slate-900/60">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500 dark:text-slate-400">Proyecto Firebase:</span>
-                <span className="truncate font-bold text-indigo-600 dark:text-indigo-400">{FIREBASE_PROJECT_INFO.projectId}</span>
+                <span className="text-slate-500 dark:text-slate-400">Proyecto Supabase:</span>
+                <span className="truncate font-bold text-indigo-600 dark:text-indigo-400">
+                  {SUPABASE_PROJECT_INFO.projectRef}
+                </span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500 dark:text-slate-400">Base Firestore:</span>
-                <span className="truncate font-bold">{FIREBASE_PROJECT_INFO.firestoreDatabaseId}</span>
+                <span className="text-slate-500 dark:text-slate-400">URL Supabase:</span>
+                <span className="truncate font-bold">{SUPABASE_PROJECT_INFO.url || 'No configurada'}</span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400">Apps Android Vinculadas:</span>
@@ -673,9 +676,9 @@ export const SettingsScreen: React.FC = () => {
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500 dark:text-slate-400">Ubicación Respaldo:</span>
+                <span className="text-slate-500 dark:text-slate-400">Tabla Respaldo:</span>
                 <span className="truncate font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                  users/{'{userId}'}/encrypted_backups/latest
+                  public.encrypted_backups (latest)
                 </span>
               </div>
             </div>
@@ -683,43 +686,17 @@ export const SettingsScreen: React.FC = () => {
             {!firebaseUser ? (
               <div className="space-y-3">
                 <p className="text-slate-600 dark:text-slate-300">
-                  Inicia sesión con tu cuenta Google para habilitar el respaldo sincronizado en Firestore y el
-                  respaldo privado en Google Drive.
+                  Inicia sesión con tu cuenta Supabase (correo y contraseña) desde la pantalla de acceso para habilitar
+                  la sincronización en tiempo real y los respaldos cifrados.
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    disabled={isFirebaseSyncing}
-                    onClick={() => void loginWithGoogleAdmin()}
-                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-white px-4 py-2 text-xs font-extrabold text-slate-900 shadow-sm ring-1 ring-slate-300 hover:bg-slate-50 disabled:opacity-60"
-                  >
-                    <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
-                      <path
-                        fill="#4285F4"
-                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                      />
-                      <path
-                        fill="#EA4335"
-                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                      />
-                    </svg>
-                    {isFirebaseSyncing ? 'Conectando...' : 'Iniciar sesión con Google'}
-                  </button>
                   <button
                     type="button"
                     onClick={() => void checkFirebaseConnection()}
                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-bold dark:border-slate-600"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                    Probar Firestore
+                    Probar Supabase
                   </button>
                   <button
                     type="button"
@@ -727,7 +704,7 @@ export const SettingsScreen: React.FC = () => {
                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50/60 px-3 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100/60 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300"
                   >
                     <ShieldCheck className="h-3.5 w-3.5" />
-                    Reglas Firestore
+                    Esquema SQL / RLS
                   </button>
                 </div>
               </div>
@@ -748,7 +725,7 @@ export const SettingsScreen: React.FC = () => {
                       </div>
                     )}
                     <div className="min-w-0">
-                      <p className="truncate font-extrabold">{firebaseUser.displayName || 'Administrador Google'}</p>
+                      <p className="truncate font-extrabold">{firebaseUser.displayName || 'Administrador Supabase'}</p>
                       <p className="truncate text-[11px] text-slate-600 dark:text-slate-300">{firebaseUser.email}</p>
                     </div>
                   </div>
@@ -757,10 +734,10 @@ export const SettingsScreen: React.FC = () => {
                       type="button"
                       onClick={() => setShowRulesModal(true)}
                       className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50/60 px-2.5 py-1.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100/60 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300"
-                      title="Ver reglas recomendadas de Firestore"
+                      title="Ver esquema SQL y políticas RLS de Supabase"
                     >
                       <ShieldCheck className="h-3.5 w-3.5" />
-                      Reglas
+                      SQL / RLS
                     </button>
                     <button
                       type="button"
@@ -782,10 +759,10 @@ export const SettingsScreen: React.FC = () => {
                       </div>
                       <div>
                         <h4 className="font-extrabold text-indigo-950 dark:text-indigo-200">
-                          Respaldo Centralizado en Firestore
+                          Respaldo Centralizado en Supabase
                         </h4>
                         <p className="font-mono-num text-[10px] text-indigo-700/90 dark:text-indigo-300/90 font-medium">
-                          users/{firebaseUser.uid.slice(0, 10)}.../encrypted_backups/latest
+                          encrypted_backups / {firebaseUser.uid.slice(0, 10)}... / latest
                         </p>
                       </div>
                     </div>
@@ -863,7 +840,7 @@ export const SettingsScreen: React.FC = () => {
                           disabled={isFirebaseSyncing}
                           onClick={() => void refreshEncryptedBackups()}
                           className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 shadow-sm hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                          title="Verificar estado en Firestore"
+                          title="Verificar estado en Supabase"
                         >
                           <RefreshCw className="h-3.5 w-3.5" />
                           Verificar
@@ -873,7 +850,7 @@ export const SettingsScreen: React.FC = () => {
                   ) : (
                     <div className="mt-2.5 space-y-2">
                       <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                        Aún no existe el documento <code className="rounded bg-indigo-100/70 px-1 py-0.5 text-[10px] font-bold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">users/{'{userId}'}/encrypted_backups/latest</code> para tu cuenta Google.
+                        Aún no existe el respaldo <code className="rounded bg-indigo-100/70 px-1 py-0.5 text-[10px] font-bold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">encrypted_backups (latest)</code> para tu cuenta Supabase.
                       </p>
                       <div className="flex flex-wrap items-center gap-2">
                         <button
@@ -892,7 +869,7 @@ export const SettingsScreen: React.FC = () => {
                           className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800"
                         >
                           <RefreshCw className="h-3.5 w-3.5" />
-                          Buscar en Firestore
+                          Buscar en Supabase
                         </button>
                       </div>
                     </div>
@@ -981,7 +958,7 @@ export const SettingsScreen: React.FC = () => {
                             disabled={isFirebaseSyncing}
                             onClick={() =>
                               setConfirmModal({
-                                title: 'Eliminar Instancia de Firestore',
+                                title: 'Eliminar Instancia de Supabase',
                                 message: `¿Eliminar permanentemente la instancia "${inst.label}" de la nube?`,
                                 confirmLabel: 'Eliminar',
                                 danger: true,
@@ -1040,7 +1017,7 @@ export const SettingsScreen: React.FC = () => {
                     hasDriveToken ? 'text-emerald-500' : 'text-amber-500'
                   }`}
                 >
-                  {hasDriveToken ? 'Autorizado (en memoria)' : 'Inicia sesión Google para autorizar'}
+                  {hasDriveToken ? 'Autorizado (en memoria)' : 'No disponible con Supabase Auth'}
                 </span>
               </div>
               {driveFileMeta && (
@@ -1060,19 +1037,10 @@ export const SettingsScreen: React.FC = () => {
             {!firebaseUser || !hasDriveToken ? (
               <div className="space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-[11px] text-amber-800 dark:text-amber-200">
                 <p>
-                  {firebaseUser
-                    ? 'Para habilitar el respaldo en Google Drive en esta sesión de navegador, reconecta con Google pulsando el botón para autorizar el acceso privado.'
-                    : 'Conecta primero tu cuenta Google en el panel izquierdo para crear y sincronizar tu respaldo en Google Drive.'}
+                  El respaldo directo en Google Drive requiere un token OAuth de Google, actualmente pausado porque la
+                  sesión principal usa <strong>Supabase Auth</strong>. Todos tus respaldos cifrados AES-256-GCM se
+                  guardan directamente en Supabase.
                 </p>
-                <button
-                  type="button"
-                  disabled={isFirebaseSyncing}
-                  onClick={() => void loginWithGoogleAdmin()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 font-bold text-white hover:bg-indigo-700"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Autorizar Google Drive
-                </button>
               </div>
             ) : (
               <div className="space-y-3">
@@ -1152,8 +1120,8 @@ export const SettingsScreen: React.FC = () => {
         <div className="flex items-center gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-700 dark:text-amber-300">
           <Lock className="h-5 w-5 shrink-0" />
           <p>
-            El inicio de sesión con Google, las instancias en Firebase Firestore y el respaldo en Google Drive están
-            disponibles únicamente desde un perfil <strong>Administrador</strong>.
+            La sincronización en Supabase y los respaldos cifrados en la nube están disponibles únicamente desde un perfil{' '}
+            <strong>Administrador</strong>.
           </p>
         </div>
       )}
@@ -1169,7 +1137,7 @@ export const SettingsScreen: React.FC = () => {
                 <div>
                   <h3 className="text-sm font-extrabold">Dispositivos Conectados</h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-300">
-                    Equipos activos bajo tu cuenta Google ({devices.length} / {accountLicense?.maxDevices ?? state.settings.maxDevices ?? 1})
+                    Equipos activos bajo tu cuenta Supabase ({devices.length} / {accountLicense?.maxDevices ?? state.settings.maxDevices ?? 1})
                   </p>
                 </div>
               </div>
@@ -1177,7 +1145,7 @@ export const SettingsScreen: React.FC = () => {
 
             {!firebaseUser ? (
               <p className="rounded-xl border border-dashed border-slate-300 p-3 text-xs text-slate-500 dark:border-slate-600 dark:text-slate-300">
-                Inicia sesión con Google arriba para visualizar y gestionar tus dispositivos vinculados en Firestore.
+                Inicia sesión con Supabase para visualizar y gestionar tus dispositivos vinculados.
               </p>
             ) : devices.length === 0 ? (
               <p className="rounded-xl border border-dashed border-slate-300 p-3 text-xs text-slate-500 dark:border-slate-600 dark:text-slate-300">
@@ -1519,7 +1487,7 @@ export const SettingsScreen: React.FC = () => {
         </div>
       )}
 
-      {/* Firestore Security Rules Modal */}
+      {/* Supabase SQL Schema & RLS Modal */}
       {showRulesModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
           <div className="w-full max-w-xl space-y-4 rounded-2xl border border-slate-300/80 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-[#1E2D48]">
@@ -1527,7 +1495,7 @@ export const SettingsScreen: React.FC = () => {
               <div className="flex items-center gap-2">
                 <ShieldCheck className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
                 <h3 className="text-sm font-extrabold text-slate-900 dark:text-slate-100">
-                  Reglas de Seguridad para Proyecto {FIREBASE_PROJECT_INFO.projectId}
+                  Esquema SQL y Políticas RLS — Supabase ({SUPABASE_PROJECT_INFO.projectRef})
                 </h3>
               </div>
               <button
@@ -1540,74 +1508,47 @@ export const SettingsScreen: React.FC = () => {
             </div>
 
             <p className="text-xs text-slate-600 dark:text-slate-300">
-              Para que tu app de Android y esta versión Web puedan compartir los respaldos en paralelo en la ruta{' '}
+              Ejecuta el archivo{' '}
               <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px] font-bold text-indigo-600 dark:bg-slate-900 dark:text-indigo-400">
-                users/{'{userId}'}/encrypted_backups/latest
-              </code>
-              , verifica que estas reglas estén publicadas en la{' '}
-              <a
-                href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_INFO.projectId}/firestore/rules`}
-                target="_blank"
-                rel="noreferrer"
-                className="font-bold text-indigo-600 underline dark:text-indigo-400"
-              >
-                Consola de Firebase
-              </a>
-              :
+                supabase/schema.sql
+              </code>{' '}
+              en el SQL Editor de tu proyecto Supabase para crear las tablas, el RPC atómico de stock (
+              <code className="font-mono text-[11px]">adjust_product_stock</code>), Realtime y las políticas RLS
+              estrictas (aislamiento por <code className="font-mono text-[11px]">auth.uid()</code>).
             </p>
 
             <pre className="max-h-60 select-all overflow-y-auto rounded-xl bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-emerald-400">
-{`rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    match /{document=**} {
-      allow read, write: if false;
-    }
-    match /users/{userId}/encrypted_backups/{backupId} {
-      allow read, write: if request.auth != null && (request.auth.uid == userId || exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
-    }
-    match /users/{userId}/private/{docId} {
-      allow read, write: if request.auth != null && (request.auth.uid == userId || exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
-    }
-    match /workspaces/{userId}/{allPaths=**} {
-      allow read, write: if request.auth != null && (request.auth.uid == userId || exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
-    }
-  }
-}`}
+{`-- Tablas principales creadas por supabase/schema.sql:
+-- public.admins
+-- public.account_licenses (fail-closed: lectura dueño o admin)
+-- public.products, public.sales, public.sale_items
+-- public.delivery_notes, public.delivery_note_items
+-- public.orders, public.order_items
+-- public.devices, public.catalog_state
+-- public.encrypted_backups, public.workspace_backups
+
+-- Después de crear tu cuenta en Supabase Auth, regístrate como admin global:
+insert into public.admins (user_id, email)
+values ('TU_AUTH_USER_UUID', 'tu-correo@ejemplo.com')
+on conflict (user_id) do nothing;`}
             </pre>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
               <span className="text-[11px] text-slate-400">
-                Compatible con Android Kotlin + Web AES-256-GCM
+                Compatible con Android Kotlin + Web AES-256-GCM (sin service_role en frontend)
               </span>
               <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={() => {
-                    const rulesText = `rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    match /{document=**} {
-      allow read, write: if false;
-    }
-    match /users/{userId}/encrypted_backups/{backupId} {
-      allow read, write: if request.auth != null && (request.auth.uid == userId || exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
-    }
-    match /users/{userId}/private/{docId} {
-      allow read, write: if request.auth != null && (request.auth.uid == userId || exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
-    }
-    match /workspaces/{userId}/{allPaths=**} {
-      allow read, write: if request.auth != null && (request.auth.uid == userId || exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
-    }
-  }
-}`;
-                    void navigator.clipboard.writeText(rulesText);
+                    const sqlSnippet = `insert into public.admins (user_id, email)\nvalues ('TU_AUTH_USER_UUID', 'tu-correo@ejemplo.com')\non conflict (user_id) do nothing;`;
+                    void navigator.clipboard.writeText(sqlSnippet);
                     setCopiedRules(true);
                     setTimeout(() => setCopiedRules(false), 2500);
                   }}
                   className="rounded-xl bg-indigo-600 px-3.5 py-2 font-bold text-white hover:bg-indigo-700"
                 >
-                  {copiedRules ? '✓ ¡Reglas Copiadas!' : 'Copiar Reglas'}
+                  {copiedRules ? '✓ ¡SQL Copiado!' : 'Copiar SQL Admin'}
                 </button>
                 <button
                   type="button"

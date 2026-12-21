@@ -59,45 +59,46 @@ import {
   cancelDeliveryNoteAtomically,
   checkIsAdminDoc,
   deleteAccountLicenseAsAdmin,
+  deleteEncryptedBackupFromSupabase as deleteEncryptedBackupFromFirestore,
+  deleteWorkspaceBackupFromSupabase as deleteWorkspaceBackupFromFirebase,
   evaluateLicenseAccess,
+  fetchLatestEncryptedBackupFromSupabase as fetchLatestEncryptedBackupFromFirestore,
+  fetchWorkspaceSummaryFromSupabase as fetchWorkspaceSummaryFromFirebase,
   invoiceDeliveryNoteAtomically,
+  listEncryptedBackupsFromSupabase as listEncryptedBackupsFromFirestore,
+  listWorkspaceBackupsFromSupabase as listWorkspaceBackupsFromFirebase,
+  onSupabaseAuthStateChanged as onAuthStateChanged,
   recordDeliveryNoteAtomically,
   recordOrderAtomically,
   recordSaleAtomically,
   registerActiveDevice,
   removeDeviceRecord,
-  startRealtimeFirestoreSync,
+  restoreWorkspaceFromSupabase as restoreWorkspaceFromFirebase,
+  sanitizeInstanceId,
+  signInWithSupabaseEmail,
+  signOutSupabase as signOutGoogleAccount,
+  signUpWithSupabaseEmail,
+  startRealtimeSupabaseSync as startRealtimeFirestoreSync,
   syncAiBatchInventoryUpdates,
+  syncEncryptedBackupToSupabase as syncEncryptedBackupToFirestore,
   syncProductDeltaOrUpsert,
+  syncWorkspaceToSupabase as syncWorkspaceToFirebase,
+  testSupabaseConnection as testConnection,
   updateOrderStatusAtomically,
   updateSaleCreditOrWithholdingCloud,
   upsertAccountLicenseAsAdmin,
   verifyAccountLicenseAccess,
-  type RealtimeSyncHandle,
-} from '../services/firestoreSyncService';
-import {
-  auth,
-  clearCachedDriveAccessToken,
-  deleteEncryptedBackupFromFirestore,
-  deleteWorkspaceBackupFromFirebase,
-  fetchLatestEncryptedBackupFromFirestore,
-  fetchWorkspaceSummaryFromFirebase,
-  getCachedDriveAccessToken,
-  listEncryptedBackupsFromFirestore,
-  listWorkspaceBackupsFromFirebase,
-  onAuthStateChanged,
-  restoreWorkspaceFromFirebase,
-  signInAdminWithGoogle,
-  signOutGoogleAccount,
-  syncEncryptedBackupToFirestore,
-  syncWorkspaceToFirebase,
-  testConnection,
   type CloudBackupInstanceMeta,
   type CloudWorkspaceSummary,
   type DirectEncryptedBackupDoc,
   type DirectEncryptedBackupMeta,
-  type FirebaseUser,
-} from '../firebase';
+  type RealtimeSyncHandle,
+} from '../services/supabaseSyncService';
+import type { CloudUser as FirebaseUser } from '../services/supabaseClient';
+
+const clearCachedDriveAccessToken = () => undefined;
+const getCachedDriveAccessToken = (): string | null => null;
+void sanitizeInstanceId;
 import {
   BACKUP_HEADER_V1,
   BACKUP_HEADER_V2,
@@ -387,6 +388,8 @@ interface PosContextValue {
   licenseAccessState: 'CHECKING' | 'DENIED' | 'GRANTED';
   isVerifyingLicense: boolean;
   authGateError: string | null;
+  signInWithSupabaseLicenseGate: (email: string, password: string) => Promise<boolean>;
+  signUpWithSupabaseLicenseGate: (email: string, password: string) => Promise<{ ok: boolean; needsConfirmation?: boolean }>;
   signInWithGoogleLicenseGate: () => Promise<boolean>;
   signOutGoogleLicenseGate: () => Promise<void>;
   accountLicense: AccountLicense | null;
@@ -470,7 +473,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isFirebaseAuthReady, setIsFirebaseAuthReady] = useState(false);
   const [isFirebaseSyncing, setIsFirebaseSyncing] = useState(false);
   const [firebaseConnected, setFirebaseConnected] = useState<boolean | null>(null);
-  const [firebaseStatusText, setFirebaseStatusText] = useState('Verificando Firebase...');
+  const [firebaseStatusText, setFirebaseStatusText] = useState('Verificando Supabase...');
   const [cloudSummary, setCloudSummary] = useState<CloudWorkspaceSummary | null>(null);
   const [cloudInstances, setCloudInstances] = useState<CloudBackupInstanceMeta[]>([]);
   const [latestEncryptedBackupMeta, setLatestEncryptedBackupMeta] = useState<DirectEncryptedBackupDoc | null>(null);
@@ -525,7 +528,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     let syncHandle: RealtimeSyncHandle | null = null;
 
-    const unsub = onAuthStateChanged(auth, (user) => {
+    const unsub = onAuthStateChanged((user) => {
       if (syncHandle) {
         syncHandle.stopSync();
         syncHandle = null;
@@ -1457,7 +1460,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const isPaid = nextPaid >= targetSale.paymentCreditUsd - 0.01;
         void updateSaleCreditOrWithholdingCloud(firebaseUser.uid, targetSale.cloudId, {
           creditPaidAmountUsd: nextPaid,
-          creditPaid: isPaid,
+          isCreditPaid: isPaid,
         }).catch(() => undefined);
       }
       notify('Abono Registrado', `Se abonó ${formatUsd(amountUsd)} a la factura #${saleId}.`, 'success');
@@ -2502,70 +2505,127 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [currentUser?.role, importBackupJson, notify]);
 
-  const signInWithGoogleLicenseGate = useCallback(async () => {
-    setAuthGateError(null);
-    authGateReasonRef.current = null;
-    setIsVerifyingLicense(true);
-    try {
-      const { user, driveAccessToken } = await signInAdminWithGoogle();
-      setHasDriveToken(Boolean(driveAccessToken));
-      const isAdmDoc = await checkIsAdminDoc(user.uid);
-      const access = await verifyAccountLicenseAccess(user, isAdmDoc);
+  const signInWithSupabaseLicenseGate = useCallback(
+    async (email: string, password: string) => {
+      setAuthGateError(null);
+      authGateReasonRef.current = null;
+      setIsVerifyingLicense(true);
+      try {
+        const user = await signInWithSupabaseEmail(email, password);
+        const isAdmDoc = await checkIsAdminDoc(user.uid);
+        const access = await verifyAccountLicenseAccess(user, isAdmDoc);
 
-      if (!access.allowed) {
-        const msg =
-          access.message ||
-          'Acceso rechazado: tu cuenta de Google no posee una licencia activa en SmartPOS286.';
-        authGateReasonRef.current = msg;
-        setAuthGateError(msg);
-        setLicenseAccessState('DENIED');
-        setAccountLicense(null);
-        setHasAdminDoc(false);
-        setState((prev) => (prev.currentUserId !== null ? { ...prev, currentUserId: null } : prev));
-        await signOutGoogleAccount().catch(() => null);
-        notify('Acceso Rechazado', msg, 'error');
-        return false;
-      }
-
-      if (!access.isAdmin) {
-        const devRes = await registerActiveDevice(user, access.license?.maxDevices);
-        if (!devRes.ok) {
+        if (!access.allowed) {
           const msg =
-            devRes.error ||
-            'Acceso rechazado: alcanzaste el límite máximo de dispositivos permitidos por tu licencia.';
+            access.message ||
+            'Acceso rechazado: tu cuenta no posee una licencia activa en SmartPOS286.';
           authGateReasonRef.current = msg;
           setAuthGateError(msg);
           setLicenseAccessState('DENIED');
           setAccountLicense(null);
+          setHasAdminDoc(false);
           setState((prev) => (prev.currentUserId !== null ? { ...prev, currentUserId: null } : prev));
           await signOutGoogleAccount().catch(() => null);
           notify('Acceso Rechazado', msg, 'error');
           return false;
         }
-      }
 
-      setHasAdminDoc(isAdmDoc);
-      setAccountLicense(access.license);
-      setLicenseAccessState('GRANTED');
-      setFirebaseConnected(true);
-      setFirebaseStatusText('Licencia verificada');
-      notify(
-        'Licencia Verificada',
-        access.isAdmin
-          ? `Bienvenido Administrador (${user.email}).`
-          : `Acceso autorizado (${access.license?.planLabel || access.license?.planCode}).`,
-        'success'
-      );
-      return true;
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'No se pudo completar el inicio de sesión con Google.';
-      setAuthGateError(msg);
-      setLicenseAccessState('DENIED');
-      notify('Inicio de Sesión Fallido', msg, 'error');
-      return false;
-    } finally {
-      setIsVerifyingLicense(false);
-    }
+        if (!access.isAdmin) {
+          const devRes = await registerActiveDevice(user, access.license?.maxDevices);
+          if (!devRes.ok) {
+            const msg =
+              devRes.error ||
+              'Acceso rechazado: alcanzaste el límite máximo de dispositivos permitidos por tu licencia.';
+            authGateReasonRef.current = msg;
+            setAuthGateError(msg);
+            setLicenseAccessState('DENIED');
+            setAccountLicense(null);
+            setState((prev) => (prev.currentUserId !== null ? { ...prev, currentUserId: null } : prev));
+            await signOutGoogleAccount().catch(() => null);
+            notify('Acceso Rechazado', msg, 'error');
+            return false;
+          }
+        }
+
+        setFirebaseUser(user);
+        setHasAdminDoc(isAdmDoc);
+        setAccountLicense(access.license);
+        setLicenseAccessState('GRANTED');
+        setFirebaseConnected(true);
+        setFirebaseStatusText('Conectado a Supabase');
+        notify(
+          'Licencia Verificada',
+          access.isAdmin
+            ? `Bienvenido Administrador (${user.email}).`
+            : `Acceso autorizado (${access.license?.planLabel || access.license?.planCode}).`,
+          'success'
+        );
+        return true;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'No se pudo iniciar sesión en Supabase.';
+        setAuthGateError(msg);
+        setLicenseAccessState('DENIED');
+        notify('Inicio de Sesión Fallido', msg, 'error');
+        return false;
+      } finally {
+        setIsVerifyingLicense(false);
+      }
+    },
+    [notify]
+  );
+
+  const signUpWithSupabaseLicenseGate = useCallback(
+    async (email: string, password: string) => {
+      setAuthGateError(null);
+      authGateReasonRef.current = null;
+      setIsVerifyingLicense(true);
+      try {
+        const res = await signUpWithSupabaseEmail(email, password);
+        if (res.needsEmailConfirmation) {
+          const msg =
+            'Cuenta creada. Revisa tu correo para confirmar tu dirección antes de iniciar sesión (y solicita la activación de tu licencia).';
+          setAuthGateError(msg);
+          notify('Confirmación Requerida', msg, 'info');
+          return { ok: true, needsConfirmation: true };
+        }
+        if (res.user) {
+          const isAdmDoc = await checkIsAdminDoc(res.user.uid);
+          const access = await verifyAccountLicenseAccess(res.user, isAdmDoc);
+          if (!access.allowed) {
+            const msg =
+              access.message ||
+              'Cuenta registrada en estado LIMITED. Solicita la activación de tu licencia al administrador.';
+            authGateReasonRef.current = msg;
+            setAuthGateError(msg);
+            setLicenseAccessState('DENIED');
+            await signOutGoogleAccount().catch(() => null);
+            notify('Pendiente de Activación', msg, 'warning');
+            return { ok: false, needsConfirmation: false };
+          }
+          setFirebaseUser(res.user);
+          setHasAdminDoc(isAdmDoc);
+          setAccountLicense(access.license);
+          setLicenseAccessState('GRANTED');
+          setFirebaseConnected(true);
+          setFirebaseStatusText('Conectado a Supabase');
+          return { ok: true, needsConfirmation: false };
+        }
+        return { ok: true, needsConfirmation: true };
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'No se pudo crear la cuenta en Supabase.';
+        setAuthGateError(msg);
+        notify('Error al Registrarse', msg, 'error');
+        return { ok: false };
+      } finally {
+        setIsVerifyingLicense(false);
+      }
+    },
+    [notify]
+  );
+
+  const signInWithGoogleLicenseGate = useCallback(async () => {
+    notify('Inicio con Supabase', 'Usa tu correo y contraseña de Supabase para iniciar sesión.', 'info');
+    return false;
   }, [notify]);
 
   const signOutGoogleLicenseGate = useCallback(async () => {
@@ -2581,49 +2641,28 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setState((prev) => ({ ...prev, currentUserId: null }));
     setActiveRouteState('home');
     setPosCart([]);
-    notify('Sesión Cerrada', 'Has cerrado la sesión de Google correctamente.', 'info');
+    notify('Sesión Cerrada', 'Has cerrado sesión en Supabase correctamente.', 'info');
   }, [notify]);
 
   const loginWithGoogleAdmin = useCallback(async () => {
-    if (currentUser?.role !== 'ADMIN') {
-      notify('Acceso Restringido', 'Solo un perfil Administrador puede vincular Google y Firebase.', 'warning');
-      return false;
-    }
-    setIsFirebaseSyncing(true);
-    try {
-      const { user, driveAccessToken } = await signInAdminWithGoogle();
-      setFirebaseUser(user);
-      setHasDriveToken(Boolean(driveAccessToken));
+    if (firebaseUser) {
       const [summary, instances, latestEncDoc, encList] = await Promise.all([
-        fetchWorkspaceSummaryFromFirebase(user).catch(() => null),
-        listWorkspaceBackupsFromFirebase(user).catch(() => []),
-        fetchLatestEncryptedBackupFromFirestore(user, 'latest').catch(() => null),
-        listEncryptedBackupsFromFirestore(user).catch(() => []),
+        fetchWorkspaceSummaryFromFirebase(firebaseUser).catch(() => null),
+        listWorkspaceBackupsFromFirebase(firebaseUser).catch(() => []),
+        fetchLatestEncryptedBackupFromFirestore(firebaseUser, 'latest').catch(() => null),
+        listEncryptedBackupsFromFirestore(firebaseUser).catch(() => []),
       ]);
       setCloudSummary(summary);
       setCloudInstances(instances);
       setLatestEncryptedBackupMeta(latestEncDoc);
       setEncryptedBackupList(encList);
-      if (driveAccessToken) {
-        const meta = await findHiddenCajaPosFile(driveAccessToken).catch(() => null);
-        setDriveFileMeta(meta);
-      }
       setFirebaseConnected(true);
-      setFirebaseStatusText('Conectado con Google');
-      notify(
-        'Google Conectado',
-        `Sesión iniciada como ${user.email || user.displayName || 'Administrador'}.`,
-        'success'
-      );
+      setFirebaseStatusText('Conectado a Supabase');
       return true;
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'No se pudo completar el inicio de sesión con Google.';
-      notify('Error Google Sign-In', msg, 'error');
-      return false;
-    } finally {
-      setIsFirebaseSyncing(false);
     }
-  }, [currentUser?.role, notify]);
+    notify('Sesión Supabase Requerida', 'Inicia sesión con tu cuenta de Supabase en la pantalla de acceso.', 'info');
+    return false;
+  }, [firebaseUser, notify]);
 
   const logoutGoogleAdmin = useCallback(async () => {
     if (currentUser?.role !== 'ADMIN') return;
@@ -2638,7 +2677,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCloudInstances([]);
     setLatestEncryptedBackupMeta(null);
     setEncryptedBackupList([]);
-    notify('Google Desconectado', 'Se cerró la sesión de la cuenta Google en Firebase y Drive.', 'info');
+    notify('Sesión Cerrada', 'Se cerró la sesión de Supabase correctamente.', 'info');
   }, [currentUser?.role, notify]);
 
   const refreshEncryptedBackups = useCallback(async () => {
@@ -2683,13 +2722,13 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setEncryptedBackupList(encList);
         notify(
           'Respaldo en Nube Guardado',
-          `Documento users/${firebaseUser.uid}/encrypted_backups/${meta.id} guardado con éxito (${meta.productsCount} productos, ${meta.salesCount} ventas).`,
+          `Respaldo cifrado "${meta.id}" guardado en Supabase (${meta.productsCount} productos, ${meta.salesCount} ventas).`,
           'success'
         );
         return true;
       } catch (error) {
-        const msg = error instanceof Error ? error.message : 'Error al guardar en users/.../encrypted_backups/';
-        notify('Error al Respaldar en Firestore', msg, 'error');
+        const msg = error instanceof Error ? error.message : 'Error al guardar en Supabase.';
+        notify('Error al Respaldar en Supabase', msg, 'error');
         return false;
       } finally {
         setIsFirebaseSyncing(false);
@@ -2738,8 +2777,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         setLatestEncryptedBackupMeta(docSnap);
         notify(
-          'Respaldo Restaurado desde Firestore',
-          `Documento "${backupId}" sincronizado (${pkg.products.length} productos, ${pkg.sales.length} ventas). Tienda: ${pkg.storeName || state.settings.storeName}`,
+          'Respaldo Restaurado desde Supabase',
+          `Respaldo "${backupId}" sincronizado (${pkg.products.length} productos, ${pkg.sales.length} ventas). Tienda: ${pkg.storeName || state.settings.storeName}`,
           'success'
         );
         return true;
@@ -2809,16 +2848,16 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCloudInstances(list);
 
         setFirebaseConnected(true);
-        setFirebaseStatusText('Sincronizado con Firestore');
+        setFirebaseStatusText('Sincronizado con Supabase');
         notify(
-          'Instancia Guardada en Nube',
-          `users/${firebaseUser.uid}/encrypted_backups/${instanceId} actualizado con éxito.`,
+          'Instancia Guardada en Supabase',
+          `Respaldo "${instanceId}" actualizado con éxito en Supabase.`,
           'success'
         );
         return true;
       } catch (error) {
-        const msg = error instanceof Error ? error.message : 'Error al guardar en Firestore.';
-        notify('Error al Respaldar en Firebase', msg, 'error');
+        const msg = error instanceof Error ? error.message : 'Error al guardar en Supabase.';
+        notify('Error al Respaldar en Supabase', msg, 'error');
         return false;
       } finally {
         setIsFirebaseSyncing(false);
@@ -2858,8 +2897,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
           setLatestEncryptedBackupMeta(docSnap);
           notify(
-            'Respaldo Restaurado desde Firestore',
-            `Documento users/${firebaseUser.uid}/encrypted_backups/${docSnap.id} restaurado (${pkg.products.length} productos, ${pkg.sales.length} ventas).`,
+            'Respaldo Restaurado desde Supabase',
+            `Respaldo "${docSnap.id}" restaurado (${pkg.products.length} productos, ${pkg.sales.length} ventas).`,
             'success'
           );
           return true;
@@ -2890,11 +2929,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           posTerminalRecords: restored.posTerminalRecords ?? prev.posTerminalRecords,
           purchaseInvoices: restored.purchaseInvoices ?? prev.purchaseInvoices,
         }));
-        notify('Instancia Restaurada', 'Datos del comercio restaurados desde Firebase Firestore.', 'success');
+        notify('Instancia Restaurada', 'Datos del comercio restaurados desde Supabase.', 'success');
         return true;
       } catch (error) {
-        const msg = error instanceof Error ? error.message : 'Error al leer respaldo de Firestore.';
-        notify('Error al Restaurar desde Firebase', msg, 'error');
+        const msg = error instanceof Error ? error.message : 'Error al leer respaldo de Supabase.';
+        notify('Error al Restaurar desde Supabase', msg, 'error');
         return false;
       } finally {
         setIsFirebaseSyncing(false);
@@ -2921,7 +2960,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (latestEncryptedBackupMeta?.id === instanceId) {
           setLatestEncryptedBackupMeta(null);
         }
-        notify('Instancia Eliminada', `Se eliminó la instancia "${instanceId}" de Firestore.`, 'info');
+        notify('Instancia Eliminada', `Se eliminó la instancia "${instanceId}" de Supabase.`, 'info');
         return true;
       } catch (error) {
         const msg = error instanceof Error ? error.message : 'Error al eliminar la instancia.';
@@ -3561,6 +3600,8 @@ Top productos con menor stock: ${lowStockProducts
     licenseAccessState,
     isVerifyingLicense,
     authGateError,
+    signInWithSupabaseLicenseGate,
+    signUpWithSupabaseLicenseGate,
     signInWithGoogleLicenseGate,
     signOutGoogleLicenseGate,
     accountLicense,

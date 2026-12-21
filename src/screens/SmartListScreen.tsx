@@ -31,7 +31,7 @@ import {
   type CatalogNegocio,
   type CatalogProducto,
 } from '../services/supabaseCatalog';
-import { writeCatalogStateIndex } from '../services/firestoreSyncService';
+import { writeCatalogStateIndex } from '../services/supabaseSyncService';
 import type { CatalogStateIndex, Product } from '../types/models';
 import { normalizeCatalogSlugSegment } from '../utils/canonicalIds';
 import { formatBs, formatUsd } from '../utils/currencyMath';
@@ -509,7 +509,7 @@ export const SmartListScreen: React.FC = () => {
             <div>
               <h3 className="text-sm font-extrabold">Iniciar Sesión en SmartList286</h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Cuenta exclusiva del catálogo (no altera tu sesión Google / Firebase).
+                Cuenta exclusiva del catálogo (no altera tu sesión principal de Supabase).
               </p>
             </div>
           </div>
