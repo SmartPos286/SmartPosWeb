@@ -136,8 +136,8 @@ export const DeliveryNotesScreen: React.FC = () => {
       </div>
 
       {tab === 'emitir' ? (
-        <div className="grid gap-5 lg:grid-cols-12">
-          <div className="space-y-3 lg:col-span-7">
+        <div className="grid gap-5 md:grid-cols-12 md:items-start">
+          <div className="space-y-3 md:col-span-7 md:max-h-[calc(100vh-8rem)] md:overflow-y-auto md:pr-1">
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
               <input
@@ -175,7 +175,7 @@ export const DeliveryNotesScreen: React.FC = () => {
             </div>
           </div>
 
-          <div className="space-y-3 rounded-2xl border border-slate-300/60 bg-white/95 p-4 shadow-sm lg:col-span-5 dark:border-slate-700 dark:bg-[#1E2D48]">
+          <div className="space-y-3 rounded-2xl border border-slate-300/60 bg-white/95 p-4 shadow-sm md:col-span-5 md:max-h-[calc(100vh-8rem)] md:overflow-y-auto dark:border-slate-700 dark:bg-[#1E2D48]">
             <div className="flex items-center justify-between border-b border-slate-200 pb-2.5 dark:border-slate-700">
               <div className="flex items-center gap-2">
                 <FileText className="h-4 w-4 text-sky-500" />

@@ -26,6 +26,7 @@ export const CustomersScreen: React.FC = () => {
       name: editing.name.trim(),
       documentId: editing.documentId?.trim() || 'V-00000000',
       phone: editing.phone?.trim() || '',
+      email: editing.email?.trim() || '',
       address: editing.address?.trim() || '',
       clientType: editing.clientType || 'PERSONA_NATURAL',
       isWithholdingAgent: Boolean(editing.isWithholdingAgent),
@@ -249,6 +250,13 @@ export const CustomersScreen: React.FC = () => {
               value={editing.phone || ''}
               onChange={(e) => setEditing({ ...editing, phone: e.target.value })}
               placeholder="Teléfono"
+              className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-900"
+            />
+            <input
+              type="email"
+              value={editing.email || ''}
+              onChange={(e) => setEditing({ ...editing, email: e.target.value })}
+              placeholder="Correo del cliente (recibe copia del documento)"
               className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-900"
             />
             <input

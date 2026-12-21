@@ -179,9 +179,9 @@ export const PosScreen: React.FC = () => {
   };
 
   return (
-    <div className="mx-auto grid max-w-7xl gap-5 lg:grid-cols-12">
+    <div className="mx-auto grid max-w-7xl gap-5 md:grid-cols-12 md:items-start">
       {/* Left: Catalog */}
-      <div className="space-y-4 lg:col-span-7 xl:col-span-8">
+      <div className="space-y-4 md:col-span-7 md:max-h-[calc(100vh-6rem)] md:overflow-y-auto md:pr-1 xl:col-span-8">
         <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-slate-300/60 bg-white/90 p-3 shadow-sm dark:border-slate-700/80 dark:bg-[#1E2D48]">
           <div className="relative min-w-[220px] flex-1">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
@@ -349,8 +349,8 @@ export const PosScreen: React.FC = () => {
       </div>
 
       {/* Right: Cart */}
-      <div className="lg:col-span-5 xl:col-span-4">
-        <div className="sticky top-20 flex flex-col rounded-2xl border border-slate-300/60 bg-white/95 p-4 shadow-lg dark:border-slate-700/80 dark:bg-[#1E2D48]">
+      <div className="md:col-span-5 md:max-h-[calc(100vh-6rem)] md:overflow-y-auto xl:col-span-4">
+        <div className="md:sticky md:top-20 flex flex-col rounded-2xl border border-slate-300/60 bg-white/95 p-4 shadow-lg dark:border-slate-700/80 dark:bg-[#1E2D48]">
           <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-700">
             <div className="flex items-center gap-2">
               <ShoppingBag className="h-5 w-5 text-indigo-600 dark:text-sky-400" />

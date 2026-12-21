@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Download, MessageCircle, Printer, Receipt, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { FileDown, FileText, Loader2, MessageCircle, Paperclip, Printer, Receipt, Share2, X } from 'lucide-react';
 import { usePos } from '../context/PosContext';
 import type { DeliveryNote, DeliveryNoteItem, Quote, QuoteItem, Sale, SaleItem } from '../types/models';
 import { formatBs, formatDateOnly, formatDateTimeWithSeconds, formatQty, formatUsd } from '../utils/currencyMath';
@@ -7,8 +7,16 @@ import {
   buildWhatsAppUrlForDeliveryNote,
   buildWhatsAppUrlForQuote,
   buildWhatsAppUrlForSale,
-  renderSaleTicketCanvas,
 } from '../utils/exports';
+import {
+  buildTicketFiles,
+  canShareFiles,
+  downloadTicketFile,
+  saleFiscalControlNumber,
+  saleFiscalDocNumber,
+  shareTicketFiles,
+  type TicketFiles,
+} from '../utils/ticketImage';
 
 export type PrintableDocument =
   | { type: 'sale'; sale: Sale; items: SaleItem[] }
@@ -20,32 +28,118 @@ interface PrintTicketModalProps {
   onClose: () => void;
 }
 
-export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose }) => {
+export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc: docSnapshot, onClose }) => {
   const { state, notify } = usePos();
+
+  // La emisión fiscal termina después de abrir el ticket: tomamos la venta viva
+  // del estado para que el número de control aparezca sin reabrir el modal.
+  const doc = useMemo<PrintableDocument | null>(() => {
+    if (!docSnapshot || docSnapshot.type !== 'sale') return docSnapshot;
+    const live = state.sales.find((s) => s.id === docSnapshot.sale.id);
+    if (!live) return docSnapshot;
+    return { type: 'sale', sale: live, items: docSnapshot.items };
+  }, [docSnapshot, state.sales]);
   const [paperMode, setPaperMode] = useState<'80mm' | '58mm'>(state.settings.printerPaperWidth);
+  const [files, setFiles] = useState<TicketFiles | null>(null);
+  const [building, setBuilding] = useState(false);
+  const [buildError, setBuildError] = useState(false);
+  const [downloadedName, setDownloadedName] = useState<string | null>(null);
+
+  const customerContact = useMemo(() => {
+    if (!doc) return { phone: '', address: '' };
+    const name =
+      doc.type === 'sale' ? doc.sale.customerName : doc.type === 'quote' ? doc.quote.customerName : doc.note.customerName;
+    const found = state.customers.find(
+      (c) => c.name.trim().toLowerCase() === (name || '').trim().toLowerCase()
+    );
+    const phone = doc.type === 'quote' ? doc.quote.customerPhone || found?.phone || '' : found?.phone || '';
+    return { phone, address: found?.address || '' };
+  }, [doc, state.customers]);
+
+  useEffect(() => {
+    if (!doc) {
+      setFiles(null);
+      return;
+    }
+    let cancelled = false;
+    setFiles(null);
+    setBuildError(false);
+    setDownloadedName(null);
+    setBuilding(true);
+    buildTicketFiles({
+      settings: state.settings,
+      doc,
+      customerPhone: customerContact.phone,
+      customerAddress: customerContact.address,
+    })
+      .then((built) => {
+        if (!cancelled) setFiles(built);
+      })
+      .catch(() => {
+        if (!cancelled) setBuildError(true);
+      })
+      .finally(() => {
+        if (!cancelled) setBuilding(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [doc, state.settings, customerContact.phone, customerContact.address]);
 
   if (!doc) return null;
 
-  const handleDownloadPng = (format: 'square_whatsapp' | 'thermal_58' | 'thermal_80') => {
-    if (doc.type !== 'sale') {
-      window.print();
+  const shareSupported = files ? canShareFiles(files.png) : false;
+
+  const caption = (() => {
+    if (doc.type === 'sale') {
+      return `Comprobante de venta N° ${doc.sale.id} · ${state.settings.storeName || 'SmartPOS286'}`;
+    }
+    if (doc.type === 'quote') {
+      return `Presupuesto ${doc.quote.quoteNumber} · ${state.settings.storeName || 'SmartPOS286'}`;
+    }
+    return `Nota de entrega ${doc.note.noteNumber} · ${state.settings.storeName || 'SmartPOS286'}`;
+  })();
+
+  const handleSendToWhatsApp = async () => {
+    if (!files) return;
+    if (shareSupported) {
+      const outcome = await shareTicketFiles([files.png], caption);
+      if (outcome === 'shared') {
+        notify('Ticket enviado', 'El comprobante salió como imagen, no como texto.', 'success');
+      } else if (outcome === 'unsupported' || outcome === 'error') {
+        downloadTicketFile(files.png);
+        setDownloadedName(files.png.name);
+        notify('Ticket descargado', 'Tu navegador no adjunta el archivo solo. Adjúntalo en WhatsApp con el clip.', 'warning');
+      }
       return;
     }
-    const canvas = renderSaleTicketCanvas({
-      settings: state.settings,
-      sale: doc.sale,
-      items: doc.items,
-      format,
-    });
-    const url = canvas.toDataURL('image/png');
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `ticket_smartpos286_${doc.sale.id}_${format}.png`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    notify('Comprobante Descargado', 'Imagen PNG lista para compartir o imprimir.', 'success');
+    downloadTicketFile(files.png);
+    setDownloadedName(files.png.name);
+    notify('Ticket descargado', 'Adjunta la imagen en WhatsApp con el clip. Va como imagen, no como texto.', 'success');
   };
+
+  const handleDownloadPng = () => {
+    if (!files) return;
+    downloadTicketFile(files.png);
+    setDownloadedName(files.png.name);
+    notify('Ticket descargado', `Imagen PNG lista: ${files.png.name}`, 'success');
+  };
+
+  const handleDownloadPdf = () => {
+    if (!files) return;
+    downloadTicketFile(files.pdf);
+    setDownloadedName(files.pdf.name);
+    notify('PDF descargado', `Ticket en PDF listo: ${files.pdf.name}`, 'success');
+  };
+
+  const saleBaseUsd =
+    doc.type === 'sale'
+      ? doc.items.length > 0
+        ? doc.items.filter((it) => !it.isTaxExempt).reduce((acc, it) => acc + (it.priceUsd / 1.16) * it.quantity, 0)
+        : doc.sale.baseTaxableUsd
+      : 0;
+  const saleIvaUsd =
+    doc.type === 'sale' ? (doc.items.length > 0 ? saleBaseUsd * 0.16 : doc.sale.ivaUsd) : 0;
 
   const whatsappUrl =
     doc.type === 'sale'
@@ -69,7 +163,7 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
                     ? `Presupuesto ${doc.quote.quoteNumber}`
                     : `Nota de Entrega ${doc.note.noteNumber}`}
               </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Vista previa de impresión térmica y digital</p>
+              <p className="hidden text-xs text-slate-500 sm:block dark:text-slate-400">Vista previa de impresión térmica y digital</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -109,7 +203,7 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
             <div className="border-b border-dashed border-slate-300 pb-3 text-center">
               {doc.type === 'sale' && (
                 <p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-rose-700">
-                  {state.settings.isFiscalMode
+                  {saleFiscalControlNumber(doc.sale)
                     ? `SENIAT - FACTURA FISCAL (${state.settings.fiscalPrinterBrand || 'FISCAL'})`
                     : 'SOLO USO INTERNO - NO VÁLIDO COMO FACTURA FISCAL'}
                 </p>
@@ -175,7 +269,7 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
 
                 <div className="space-y-1 py-2.5 text-right">
                   <p>Tasa BCV: Bs. {doc.sale.rateBcv.toFixed(2)}</p>
-                  <p>Base Imponible G (16%): {formatBs(doc.sale.baseTaxableUsd * doc.sale.rateBcv)}</p>
+                  <p>Base Imponible G (16%): {formatBs(saleBaseUsd * doc.sale.rateBcv)}</p>
                   {doc.sale.discountUsd > 0.001 && (
                     <p className="text-emerald-700">
                       Descuento pre-IVA: -{formatBs(doc.sale.discountUsd * doc.sale.rateBcv)}
@@ -184,7 +278,7 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
                   {doc.sale.baseExemptUsd > 0.001 && (
                     <p>Monto Exento (0%): {formatBs(doc.sale.baseExemptUsd * doc.sale.rateBcv)}</p>
                   )}
-                  <p>IVA (16%): {formatBs(doc.sale.ivaUsd * doc.sale.rateBcv)}</p>
+                  <p>IVA (16%): {formatBs(saleIvaUsd * doc.sale.rateBcv)}</p>
                   {doc.sale.igtfUsd > 0.001 && (
                     <p>IGTF (3% Divisas): {formatBs(doc.sale.igtfBs || doc.sale.igtfUsd * doc.sale.rateBcv)}</p>
                   )}
@@ -279,34 +373,82 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
         </div>
 
         {/* Actions */}
-        <div className="no-print flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-slate-700">
-          {doc.type === 'sale' && (
+        <div className="no-print border-t border-slate-200 px-5 py-3 dark:border-slate-700">
+          <p className="mb-2 flex items-center gap-1.5 text-[11px] leading-tight text-slate-500 dark:text-slate-400">
+            {building ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Generando la imagen del ticket…
+              </>
+            ) : buildError ? (
+              <>No se pudo generar la imagen en este navegador. Usa Imprimir.</>
+            ) : shareSupported ? (
+              <>
+                <Share2 className="h-3.5 w-3.5 text-emerald-600" />
+                Este navegador envía el ticket como imagen directo a WhatsApp.
+              </>
+            ) : (
+              <>
+                <Paperclip className="h-3.5 w-3.5 text-amber-600" />
+                Este navegador no adjunta archivos solo: el ticket se descarga y lo adjuntas con el clip.
+              </>
+            )}
+          </p>
+
+          {downloadedName && (
+            <div className="mb-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-200">
+              <p className="font-bold">Ticket descargado: {downloadedName}</p>
+              <p className="mt-0.5">
+                En WhatsApp toca el clip 📎 y elige ese archivo. Así llega como imagen o PDF, no como texto escrito.
+              </p>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
-              onClick={() => handleDownloadPng('square_whatsapp')}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300"
+              onClick={handleSendToWhatsApp}
+              disabled={!files}
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
             >
-              <Download className="h-4 w-4" />
-              PNG Cuadrado
+              <MessageCircle className="h-4 w-4" />
+              WhatsApp con imagen
             </button>
-          )}
-          <a
-            href={whatsappUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
-          >
-            <MessageCircle className="h-4 w-4" />
-            WhatsApp
-          </a>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
-          >
-            <Printer className="h-4 w-4" />
-            Imprimir / PDF
-          </button>
+            <button
+              type="button"
+              onClick={handleDownloadPng}
+              disabled={!files}
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:bg-indigo-500/15 dark:text-indigo-300"
+            >
+              <FileDown className="h-4 w-4" />
+              PNG
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              disabled={!files}
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:bg-indigo-500/15 dark:text-indigo-300"
+            >
+              <FileText className="h-4 w-4" />
+              PDF
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              title="Imprimir"
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+            >
+              <Printer className="h-4 w-4" />
+            </button>
+            <a
+              href={whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[11px] font-semibold text-slate-500 underline hover:text-slate-700 dark:text-slate-400"
+            >
+              o solo el texto
+            </a>
+          </div>
         </div>
       </div>
     </div>

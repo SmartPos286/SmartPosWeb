@@ -7,6 +7,7 @@ import type {
   DeliveryNoteItem,
   DeviceRecord,
   Expense,
+  ImprentaDigitalConfig,
   Order,
   OrderItem,
   OrderPaymentStatus,
@@ -1816,6 +1817,7 @@ export async function syncEncryptedBackupToSupabase(
 
   const row = {
     ownerEmail: email,
+    source: 'web',
     ownerUid: user.uid,
     encryptedPayload,
     formatVersion,
@@ -1828,7 +1830,7 @@ export async function syncEncryptedBackupToSupabase(
     updatedAt: nowIso,
   };
 
-  const { error } = await client.from('pos_backups').upsert(row, { onConflict: 'ownerEmail' });
+  const { error } = await client.from('pos_backups').upsert(row, { onConflict: 'ownerEmail,source' });
   if (error) throw new Error(error.message);
 
   return {
@@ -1846,9 +1848,9 @@ export async function syncEncryptedBackupToSupabase(
   };
 }
 
-export async function fetchLatestEncryptedBackupFromSupabase(
+export async function fetchEncryptedBackupFromSupabase(
   user: CloudUser,
-  _backupId = 'latest'
+  source: 'web' | 'app'
 ): Promise<DirectEncryptedBackupDoc | null> {
   const client = getSupabaseClient();
   const email = (user.email || '').trim().toLowerCase();
@@ -1857,16 +1859,27 @@ export async function fetchLatestEncryptedBackupFromSupabase(
     .from('pos_backups')
     .select('*')
     .eq('ownerEmail', email)
+    .eq('source', source)
     .maybeSingle();
   if (error || !data) return null;
   return mapRowToPosBackup(data);
 }
 
+export async function fetchLatestEncryptedBackupFromSupabase(
+  user: CloudUser,
+  _backupId = 'latest'
+): Promise<DirectEncryptedBackupDoc | null> {
+  return fetchEncryptedBackupFromSupabase(user, 'web');
+}
+
 export async function listEncryptedBackupsFromSupabase(
   user: CloudUser
 ): Promise<DirectEncryptedBackupMeta[]> {
-  const latest = await fetchLatestEncryptedBackupFromSupabase(user, 'latest');
-  return latest ? [latest] : [];
+  const rows = await Promise.all([
+    fetchEncryptedBackupFromSupabase(user, 'web'),
+    fetchEncryptedBackupFromSupabase(user, 'app'),
+  ]);
+  return rows.filter(Boolean) as DirectEncryptedBackupMeta[];
 }
 
 export async function deleteEncryptedBackupFromSupabase(
@@ -1876,7 +1889,11 @@ export async function deleteEncryptedBackupFromSupabase(
   const client = requireSupabaseClient();
   const email = (user.email || '').trim().toLowerCase();
   if (!email) return;
-  const { error } = await client.from('pos_backups').delete().eq('ownerEmail', email);
+  const { error } = await client
+    .from('pos_backups')
+    .delete()
+    .eq('ownerEmail', email)
+    .eq('source', 'web');
   if (error) throw new Error(error.message);
 }
 
@@ -2438,4 +2455,80 @@ export function startRealtimeSupabaseSync(
       void client.removeChannel(channel);
     },
   };
+}
+
+// =========================================================================
+// CONFIGURACION DE LA IMPRENTA DIGITAL RESPALDADA CON LA CUENTA
+// Vive en la fila de pos_company_profiles de la cuenta (columnas imprenta*),
+// que es la fila que ya existe por cuenta. RLS: solo la sesion del dueño.
+// =========================================================================
+
+export interface AccountImprentaSettings {
+  enabled: boolean;
+  baseUrl: string;
+  usuario: string;
+  clave: string;
+  serie: string;
+  ambiente: 'DEMO' | 'PROD';
+  correoRespaldo: string;
+  updatedAt: string | null;
+}
+
+function normalizeImprentaRow(row: Record<string, unknown> | null): AccountImprentaSettings | null {
+  if (!row) return null;
+  return {
+    enabled: Boolean(row.imprentaEnabled),
+    baseUrl: String(row.imprentaBaseUrl ?? ''),
+    usuario: String(row.imprentaUsuario ?? ''),
+    clave: String(row.imprentaClave ?? ''),
+    serie: String(row.imprentaSerie ?? ''),
+    ambiente: String(row.imprentaAmbiente ?? 'DEMO').toUpperCase() === 'PROD' ? 'PROD' : 'DEMO',
+    correoRespaldo: String(row.imprentaFallbackEmail ?? ''),
+    updatedAt: row.imprentaUpdatedAt ? String(row.imprentaUpdatedAt) : null,
+  };
+}
+
+/** Lee la configuracion de imprenta guardada en la cuenta. null = la cuenta no tiene fila. */
+export async function readImprentaSettings(uid: string): Promise<AccountImprentaSettings | null> {
+  const client = requireSupabaseClient();
+  const owner = await resolveOwnerContext(uid);
+  if (!owner.email) return null;
+  const { data, error } = await client
+    .from('pos_company_profiles')
+    .select(
+      'imprentaEnabled, imprentaBaseUrl, imprentaUsuario, imprentaClave, imprentaSerie, imprentaAmbiente, imprentaFallbackEmail, imprentaUpdatedAt'
+    )
+    .eq('ownerEmail', owner.email)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return normalizeImprentaRow((data as Record<string, unknown> | null) ?? null);
+}
+
+/** Guarda la configuracion de imprenta en la cuenta. Solo la escribe una sesion del dueño (RLS). */
+export async function writeImprentaSettings(
+  uid: string,
+  config: ImprentaDigitalConfig,
+  deviceId?: string
+): Promise<boolean> {
+  const client = requireSupabaseClient();
+  const owner = await resolveOwnerContext(uid);
+  if (!owner.email) return false;
+  const { error } = await client.from('pos_company_profiles').upsert(
+    {
+      ownerEmail: owner.email,
+      ownerUid: owner.uid,
+      imprentaEnabled: Boolean(config.enabled),
+      imprentaBaseUrl: String(config.baseUrl ?? '').trim(),
+      imprentaUsuario: String(config.usuario ?? '').trim(),
+      imprentaClave: String(config.clave ?? ''),
+      imprentaSerie: String(config.serie ?? '').trim(),
+      imprentaAmbiente: config.ambiente === 'PROD' ? 'PROD' : 'DEMO',
+      imprentaFallbackEmail: String(config.correoRespaldo ?? '').trim(),
+      imprentaUpdatedAt: new Date().toISOString(),
+      imprentaUpdatedByDevice: deviceId || getOrCreateLocalDeviceId(),
+    },
+    { onConflict: 'ownerEmail' }
+  );
+  if (error) throw new Error(error.message);
+  return true;
 }

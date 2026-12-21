@@ -74,6 +74,7 @@ import {
   onSupabaseAuthStateChanged as onAuthStateChanged,
   recordDeliveryNoteAtomically,
   recordOrderAtomically,
+  readImprentaSettings,
   recordSaleAtomically,
   refreshProductsFromSupabase,
   registerActiveDevice,
@@ -96,6 +97,7 @@ import {
   upsertCompanyProfileToSupabase,
   upsertPosUserToSupabase,
   verifyAccountLicenseAccess,
+  writeImprentaSettings,
   type CloudBackupInstanceMeta,
   type CloudCompanyProfile,
   type CloudWorkspaceSummary,
@@ -104,6 +106,7 @@ import {
   type RealtimeSyncHandle,
 } from '../services/supabaseSyncService';
 import type { CloudUser as FirebaseUser } from '../services/supabaseClient';
+import { emitFiscalSale } from '../services/fiscalEmissionService';
 
 const clearCachedDriveAccessToken = () => undefined;
 const getCachedDriveAccessToken = (): string | null => null;
@@ -1062,6 +1065,58 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [allowedRoutes, notify]
   );
 
+  // Configuracion de la imprenta digital: se toma de la cuenta (pos_imprenta_settings)
+  // al abrir la sesion del dueño; si la cuenta no tiene fila, se sube la local.
+  // El valor local sigue siendo el respaldo cuando no hay conexion o no hay fila.
+  const imprentaHydratedRef = useRef<string | null>(null);
+  const settingsForImprentaRef = useRef(state.settings);
+  settingsForImprentaRef.current = state.settings;
+  useEffect(() => {
+    if (!firebaseUser?.uid || licenseAccessState !== 'GRANTED') return;
+    if (currentUser?.role !== 'ADMIN') return;
+    const uid = firebaseUser.uid;
+    if (imprentaHydratedRef.current === uid) return;
+    imprentaHydratedRef.current = uid;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const remote = await readImprentaSettings(uid);
+        if (cancelled) return;
+        if (remote) {
+          setState((prev) => {
+            const current = prev.settings.imprentaDigital;
+            return {
+              ...prev,
+              settings: {
+                ...prev.settings,
+                imprentaDigital: {
+                  enabled: remote.enabled,
+                  baseUrl: remote.baseUrl,
+                  usuario: remote.usuario,
+                  clave: remote.clave || current?.clave || '',
+                  serie: remote.serie || current?.serie || 'A',
+                  ambiente: remote.ambiente,
+                  correoRespaldo: remote.correoRespaldo,
+                  ultimoNumeroEmitido: current?.ultimoNumeroEmitido ?? '',
+                },
+              },
+            };
+          });
+          return;
+        }
+        const local = settingsForImprentaRef.current.imprentaDigital;
+        if (local && (local.baseUrl.trim() || local.usuario.trim() || local.clave.trim())) {
+          await writeImprentaSettings(uid, local);
+        }
+      } catch {
+        // Sin conexion o sin fila: se mantiene el valor local como respaldo.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser?.uid, licenseAccessState, currentUser?.role]);
+
   const todaySalesCount = useMemo(() => {
     const start = new Date();
     start.setHours(0, 0, 0, 0);
@@ -1208,6 +1263,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         delete sanitizedPatch.storeLogoDataUrl;
         delete sanitizedPatch.companyCode;
         delete sanitizedPatch.companyRegistered;
+        delete sanitizedPatch.imprentaDigital;
       }
       const nextSettings: StoreSettings = {
         ...state.settings,
@@ -1227,6 +1283,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         nextSettings.storeName.trim()
       ) {
         void upsertCompanyProfileToSupabase(firebaseUser, nextSettings).catch(() => null);
+      }
+      // La configuracion de la imprenta se respalda en la cuenta (solo el dueño la escribe).
+      if (patch.imprentaDigital && currentUser?.role === 'ADMIN' && firebaseUser?.uid) {
+        void writeImprentaSettings(firebaseUser.uid, patch.imprentaDigital).catch(() => undefined);
       }
     },
     [currentUser?.role, firebaseUser, state.settings]
@@ -1641,6 +1701,40 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
       setPosCart([]);
       setLastCreatedSale({ sale: finalSale, items: newItems });
+
+      if (state.settings.imprentaDigital?.enabled) {
+        const settingsSnapshot = state.settings;
+        const fiscalCustomer = state.customers.find(
+          (c) => c.name.trim().toLowerCase() === (finalSale.customerName || '').trim().toLowerCase()
+        );
+        void emitFiscalSale({
+          settings: settingsSnapshot,
+          sale: finalSale,
+          items: newItems,
+          customerAddress: fiscalCustomer?.address,
+          customerPhone: fiscalCustomer?.phone,
+          customerEmail:
+            fiscalCustomer?.email?.trim() || settingsSnapshot.imprentaDigital?.correoRespaldo?.trim() || '',
+        })
+          .then((result) => {
+            if (result.status === 'OFF') return;
+            setState((prev) => ({
+              ...prev,
+              sales: prev.sales.map((s) => (s.id === result.sale.id ? result.sale : s)),
+            }));
+            if (result.status === 'EMITIDA') {
+              notify('Factura fiscal emitida', `Documento ${result.sale.fiscalDocNumber}`, 'success');
+            } else {
+              notify(
+                result.status === 'PENDIENTE' ? 'Factura fiscal pendiente' : 'Factura fiscal fallida',
+                result.error || 'Revisa la configuración de la Imprenta Digital.',
+                result.status === 'PENDIENTE' ? 'warning' : 'error'
+              );
+            }
+          })
+          .catch(() => undefined);
+      }
+
       notify(
         finalSale.syncStatus === 'PENDIENTE_DE_NUBE' ? 'Venta Guardada (Pendiente de Nube)' : 'Venta Procesada',
         `Factura #${finalSale.id} por ${formatUsd(totalUsd)} (${formatBs(totalBs)})`,

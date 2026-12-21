@@ -122,6 +122,7 @@ export const SettingsScreen: React.FC = () => {
       serie: 'A',
       ambiente: 'DEMO',
       ultimoNumeroEmitido: '',
+      correoRespaldo: '',
     }
   );
   const [testingImprenta, setTestingImprenta] = useState(false);
@@ -146,6 +147,7 @@ export const SettingsScreen: React.FC = () => {
   const [confirmModal, setConfirmModal] = useState<ConfirmModalState>(null);
   const [passphraseModal, setPassphraseModal] = useState<PassphraseModalState>(null);
   const [passphraseInput, setPassphraseInput] = useState('');
+  const [accountPassphraseInput, setAccountPassphraseInput] = useState('');
   const [isProcessingModal, setIsProcessingModal] = useState(false);
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [copiedRules, setCopiedRules] = useState(false);
@@ -595,6 +597,44 @@ export const SettingsScreen: React.FC = () => {
                 onChange={handleImportEncryptedFile}
               />
             </label>
+          </div>
+          <div className="space-y-2 rounded-xl border border-slate-300/60 p-3 dark:border-slate-700">
+            <div className="font-extrabold">
+              Contraseña de respaldo: {getAccountBackupPassphrase() ? 'definida en este equipo' : 'sin definir'}
+            </div>
+            <p className="text-slate-500 dark:text-slate-400">
+              Sin esta contraseña el respaldo no se puede abrir, y no es la misma con la que entras a la app. Guárdala
+              aparte: no se puede recuperar.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="password"
+                value={accountPassphraseInput}
+                onChange={(e) => setAccountPassphraseInput(e.target.value)}
+                placeholder="Nueva contraseña de respaldo"
+                className="min-h-[36px] flex-1 rounded-xl border border-slate-300 px-3 dark:border-slate-600 dark:bg-slate-900"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const clean = accountPassphraseInput.trim();
+                  if (clean.length < 8) {
+                    notify('Contraseña de respaldo', 'Usa al menos 8 caracteres.', 'warning');
+                    return;
+                  }
+                  setAccountBackupPassphrase(clean);
+                  setAccountPassphraseInput('');
+                  notify(
+                    'Contraseña de respaldo guardada',
+                    'Se guardó en este equipo. Sin ella no se puede abrir el respaldo.',
+                    'success'
+                  );
+                }}
+                className="rounded-xl bg-slate-900 px-3 py-2 font-bold text-white dark:bg-slate-100 dark:text-slate-900"
+              >
+                Guardar contraseña
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1264,6 +1304,22 @@ export const SettingsScreen: React.FC = () => {
                   placeholder="A"
                   className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono dark:border-slate-600 dark:bg-slate-900"
                 />
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                    Correo de respaldo del negocio
+                  </label>
+                  <input
+                    type="email"
+                    value={imprentaCfg.correoRespaldo || ''}
+                    onChange={(e) => setImprentaCfg((prev) => ({ ...prev, correoRespaldo: e.target.value }))}
+                    placeholder="facturacion@minegocio.com"
+                    className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-900"
+                  />
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Se usa cuando el cliente no tiene correo. La imprenta manda la copia del documento a ese correo.
+                  </p>
+                </div>
               </div>
               <div>
                 <label className="mb-1 block font-bold text-slate-600 dark:text-slate-300">Ambiente</label>
