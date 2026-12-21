@@ -564,16 +564,14 @@ async function renderSale(
   }
 
   // Right: dual currency totals
+  const itemsTaxableUsd = items.filter((it) => !it.isTaxExempt).reduce((acc, it) => acc + (it.priceUsd / 1.16) * it.quantity, 0);
+  const itemsExemptUsd = items.filter((it) => it.isTaxExempt).reduce((acc, it) => acc + it.priceUsd * it.quantity, 0);
   const baseTaxableUsd =
-    sale.baseTaxableUsd > 0.0001 || sale.baseExemptUsd > 0.0001
-      ? sale.baseTaxableUsd
-      : items.filter((it) => !it.isTaxExempt).reduce((acc, it) => acc + (it.priceUsd / 1.16) * it.quantity, 0);
+    items.length > 0 ? itemsTaxableUsd : sale.baseTaxableUsd > 0.0001 || sale.baseExemptUsd > 0.0001 ? sale.baseTaxableUsd : itemsTaxableUsd;
   const baseExemptUsd =
-    sale.baseTaxableUsd > 0.0001 || sale.baseExemptUsd > 0.0001
-      ? sale.baseExemptUsd
-      : items.filter((it) => it.isTaxExempt).reduce((acc, it) => acc + it.priceUsd * it.quantity, 0);
+    items.length > 0 ? itemsExemptUsd : sale.baseTaxableUsd > 0.0001 || sale.baseExemptUsd > 0.0001 ? sale.baseExemptUsd : itemsExemptUsd;
   const subtotalPreDiscountUsd = baseTaxableUsd + baseExemptUsd + discountUsd;
-  const ivaUsd = sale.ivaUsd > 0.0001 ? sale.ivaUsd : baseTaxableUsd * 0.16;
+  const ivaUsd = items.length > 0 ? baseTaxableUsd * 0.16 : sale.ivaUsd > 0.0001 ? sale.ivaUsd : baseTaxableUsd * 0.16;
 
   const rows: Array<{ label: string; usd: string; bs: string }> = [
     { label: 'Subtotal:', usd: money(subtotalPreDiscountUsd), bs: money(subtotalPreDiscountUsd * rate) },

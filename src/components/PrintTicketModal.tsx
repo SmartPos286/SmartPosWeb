@@ -121,6 +121,15 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
     notify('PDF descargado', `Ticket en PDF listo: ${files.pdf.name}`, 'success');
   };
 
+  const saleBaseUsd =
+    doc.type === 'sale'
+      ? doc.items.length > 0
+        ? doc.items.filter((it) => !it.isTaxExempt).reduce((acc, it) => acc + (it.priceUsd / 1.16) * it.quantity, 0)
+        : doc.sale.baseTaxableUsd
+      : 0;
+  const saleIvaUsd =
+    doc.type === 'sale' ? (doc.items.length > 0 ? saleBaseUsd * 0.16 : doc.sale.ivaUsd) : 0;
+
   const whatsappUrl =
     doc.type === 'sale'
       ? buildWhatsAppUrlForSale(state.settings, doc.sale, doc.items)
@@ -143,7 +152,7 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
                     ? `Presupuesto ${doc.quote.quoteNumber}`
                     : `Nota de Entrega ${doc.note.noteNumber}`}
               </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Vista previa de impresión térmica y digital</p>
+              <p className="hidden text-xs text-slate-500 sm:block dark:text-slate-400">Vista previa de impresión térmica y digital</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -249,7 +258,7 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
 
                 <div className="space-y-1 py-2.5 text-right">
                   <p>Tasa BCV: Bs. {doc.sale.rateBcv.toFixed(2)}</p>
-                  <p>Base Imponible G (16%): {formatBs(doc.sale.baseTaxableUsd * doc.sale.rateBcv)}</p>
+                  <p>Base Imponible G (16%): {formatBs(saleBaseUsd * doc.sale.rateBcv)}</p>
                   {doc.sale.discountUsd > 0.001 && (
                     <p className="text-emerald-700">
                       Descuento pre-IVA: -{formatBs(doc.sale.discountUsd * doc.sale.rateBcv)}
@@ -258,7 +267,7 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
                   {doc.sale.baseExemptUsd > 0.001 && (
                     <p>Monto Exento (0%): {formatBs(doc.sale.baseExemptUsd * doc.sale.rateBcv)}</p>
                   )}
-                  <p>IVA (16%): {formatBs(doc.sale.ivaUsd * doc.sale.rateBcv)}</p>
+                  <p>IVA (16%): {formatBs(saleIvaUsd * doc.sale.rateBcv)}</p>
                   {doc.sale.igtfUsd > 0.001 && (
                     <p>IGTF (3% Divisas): {formatBs(doc.sale.igtfBs || doc.sale.igtfUsd * doc.sale.rateBcv)}</p>
                   )}
@@ -387,9 +396,18 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
           <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
+              onClick={handleSendToWhatsApp}
+              disabled={!files}
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              <MessageCircle className="h-4 w-4" />
+              WhatsApp con imagen
+            </button>
+            <button
+              type="button"
               onClick={handleDownloadPng}
               disabled={!files}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:bg-indigo-500/15 dark:text-indigo-300"
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:bg-indigo-500/15 dark:text-indigo-300"
             >
               <FileDown className="h-4 w-4" />
               PNG
@@ -398,36 +416,27 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose
               type="button"
               onClick={handleDownloadPdf}
               disabled={!files}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:bg-indigo-500/15 dark:text-indigo-300"
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:bg-indigo-500/15 dark:text-indigo-300"
             >
               <FileText className="h-4 w-4" />
               PDF
             </button>
             <button
               type="button"
-              onClick={handleSendToWhatsApp}
-              disabled={!files}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+              onClick={() => window.print()}
+              title="Imprimir"
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700"
             >
-              <MessageCircle className="h-4 w-4" />
-              WhatsApp con imagen
+              <Printer className="h-4 w-4" />
             </button>
             <a
               href={whatsappUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700"
+              className="text-[11px] font-semibold text-slate-500 underline hover:text-slate-700 dark:text-slate-400"
             >
-              WhatsApp (texto)
+              o solo el texto
             </a>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
-            >
-              <Printer className="h-4 w-4" />
-              Imprimir
-            </button>
           </div>
         </div>
       </div>
