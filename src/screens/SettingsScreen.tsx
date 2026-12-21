@@ -122,6 +122,7 @@ export const SettingsScreen: React.FC = () => {
       serie: 'A',
       ambiente: 'DEMO',
       ultimoNumeroEmitido: '',
+      correoRespaldo: '',
     }
   );
   const [testingImprenta, setTestingImprenta] = useState(false);
@@ -1303,6 +1304,22 @@ export const SettingsScreen: React.FC = () => {
                   placeholder="A"
                   className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono dark:border-slate-600 dark:bg-slate-900"
                 />
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                    Correo de respaldo del negocio
+                  </label>
+                  <input
+                    type="email"
+                    value={imprentaCfg.correoRespaldo || ''}
+                    onChange={(e) => setImprentaCfg((prev) => ({ ...prev, correoRespaldo: e.target.value }))}
+                    placeholder="facturacion@minegocio.com"
+                    className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-900"
+                  />
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Se usa cuando el cliente no tiene correo. La imprenta manda la copia del documento a ese correo.
+                  </p>
+                </div>
               </div>
               <div>
                 <label className="mb-1 block font-bold text-slate-600 dark:text-slate-300">Ambiente</label>

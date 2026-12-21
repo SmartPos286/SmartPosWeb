@@ -154,6 +154,8 @@ export interface Customer {
   documentId: string;
   address: string;
   phone: string;
+  /** Correo del cliente: la imprenta le manda copia del documento. */
+  email?: string;
   clientType: 'PERSONA_NATURAL' | 'PERSONA_JURIDICA' | 'GOBIERNO';
   isWithholdingAgent: boolean;
   ivaRetentionPercentage: number;
@@ -334,6 +336,8 @@ export interface ImprentaDigitalConfig {
   serie: string;
   ambiente: 'DEMO' | 'PROD';
   ultimoNumeroEmitido?: string;
+  /** Correo del negocio que se usa cuando el cliente no tiene correo. */
+  correoRespaldo?: string;
 }
 
 export interface StoreSettings {

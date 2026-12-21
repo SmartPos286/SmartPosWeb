@@ -70,6 +70,7 @@ import {
   onSupabaseAuthStateChanged as onAuthStateChanged,
   recordDeliveryNoteAtomically,
   recordOrderAtomically,
+  readImprentaSettings,
   recordSaleAtomically,
   registerActiveDevice,
   removeDeviceRecord,
@@ -88,6 +89,7 @@ import {
   updateSaleCreditOrWithholdingCloud,
   upsertAccountLicenseAsAdmin,
   verifyAccountLicenseAccess,
+  writeImprentaSettings,
   type CloudBackupInstanceMeta,
   type CloudWorkspaceSummary,
   type DirectEncryptedBackupDoc,
@@ -923,6 +925,58 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [allowedRoutes, notify]
   );
 
+  // Configuracion de la imprenta digital: se toma de la cuenta (pos_imprenta_settings)
+  // al abrir la sesion del dueño; si la cuenta no tiene fila, se sube la local.
+  // El valor local sigue siendo el respaldo cuando no hay conexion o no hay fila.
+  const imprentaHydratedRef = useRef<string | null>(null);
+  const settingsForImprentaRef = useRef(state.settings);
+  settingsForImprentaRef.current = state.settings;
+  useEffect(() => {
+    if (!firebaseUser?.uid || licenseAccessState !== 'GRANTED') return;
+    if (currentUser?.role !== 'ADMIN') return;
+    const uid = firebaseUser.uid;
+    if (imprentaHydratedRef.current === uid) return;
+    imprentaHydratedRef.current = uid;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const remote = await readImprentaSettings(uid);
+        if (cancelled) return;
+        if (remote) {
+          setState((prev) => {
+            const current = prev.settings.imprentaDigital;
+            return {
+              ...prev,
+              settings: {
+                ...prev.settings,
+                imprentaDigital: {
+                  enabled: remote.enabled,
+                  baseUrl: remote.baseUrl,
+                  usuario: remote.usuario,
+                  clave: remote.clave || current?.clave || '',
+                  serie: remote.serie || current?.serie || 'A',
+                  ambiente: remote.ambiente,
+                  correoRespaldo: remote.correoRespaldo,
+                  ultimoNumeroEmitido: current?.ultimoNumeroEmitido ?? '',
+                },
+              },
+            };
+          });
+          return;
+        }
+        const local = settingsForImprentaRef.current.imprentaDigital;
+        if (local && (local.baseUrl.trim() || local.usuario.trim() || local.clave.trim())) {
+          await writeImprentaSettings(uid, local);
+        }
+      } catch {
+        // Sin conexion o sin fila: se mantiene el valor local como respaldo.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser?.uid, licenseAccessState, currentUser?.role]);
+
   const todaySalesCount = useMemo(() => {
     const start = new Date();
     start.setHours(0, 0, 0, 0);
@@ -987,14 +1041,19 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           delete sanitizedPatch.storeLogoDataUrl;
           delete sanitizedPatch.companyCode;
           delete sanitizedPatch.companyRegistered;
+          delete sanitizedPatch.imprentaDigital;
         }
         return {
           ...prev,
           settings: { ...prev.settings, ...sanitizedPatch },
         };
       });
+      // La configuracion de la imprenta se respalda en la cuenta (solo el dueño la escribe).
+      if (patch.imprentaDigital && currentUser?.role === 'ADMIN' && firebaseUser?.uid) {
+        void writeImprentaSettings(firebaseUser.uid, patch.imprentaDigital).catch(() => undefined);
+      }
     },
-    [currentUser?.role]
+    [currentUser?.role, firebaseUser?.uid]
   );
 
   const activateLicense = useCallback(
@@ -1399,6 +1458,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           items: newItems,
           customerAddress: fiscalCustomer?.address,
           customerPhone: fiscalCustomer?.phone,
+          customerEmail:
+            fiscalCustomer?.email?.trim() || settingsSnapshot.imprentaDigital?.correoRespaldo?.trim() || '',
         })
           .then((result) => {
             if (result.status === 'OFF') return;
