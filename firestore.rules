@@ -21,10 +21,8 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerifiedUser() && (
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        request.auth.token.email == 'ryd858501@gmail.com'
-      );
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
 
     function isValidId(id) {
@@ -45,6 +43,10 @@ service cloud.firestore {
         (listVal.size() == 0 || listVal[0] is map);
     }
 
+    function isNonNegativeNumber(val) {
+      return val is number && val >= 0;
+    }
+
     // --- Validation Blueprints ---
     function isValidUserPrivateInfo(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt']) &&
@@ -52,6 +54,101 @@ service cloud.firestore {
         data.uid is string && data.uid.size() <= 128 && data.uid == userId &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
         data.displayName is string && data.displayName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInactiveSelfRegisteredLicense(data) {
+      return data.email is string &&
+        data.email.size() >= 3 && data.email.size() <= 200 &&
+        request.auth.token.email is string &&
+        data.email == request.auth.token.email.lower() &&
+        data.ownerUid is string &&
+        data.ownerUid == request.auth.uid &&
+        data.active == false &&
+        data.status == 'LIMITED' &&
+        data.planCode == 'NONE' &&
+        data.fullTime == false &&
+        data.expiryTimestampMs == 0 &&
+        data.unlimitedInventory == false &&
+        data.unlimitedDailyInvoices == false &&
+        data.ordersEnabled == false &&
+        (!('catalogEnabled' in data) || data.catalogEnabled == false) &&
+        data.assistantMode == 'OFF' &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidProduct(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.code is string && data.code.size() <= 100 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        isNonNegativeNumber(data.priceUsd) &&
+        isNonNegativeNumber(data.stock) &&
+        (!('costPriceUsd' in data) || isNonNegativeNumber(data.costPriceUsd)) &&
+        (!('wholesalePriceUsd' in data) || isNonNegativeNumber(data.wholesalePriceUsd));
+    }
+
+    function isValidSale(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.customerName is string && data.customerName.size() <= 200 &&
+        data.timestampMs is number && data.timestampMs > 0 &&
+        isNonNegativeNumber(data.totalUsd) &&
+        (!('totalBs' in data) || isNonNegativeNumber(data.totalBs)) &&
+        (!('rateBcv' in data) || (data.rateBcv is number && data.rateBcv > 0)) &&
+        (!('discountUsd' in data) || isNonNegativeNumber(data.discountUsd));
+    }
+
+    function isValidSaleItem(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.saleCloudId is string && data.saleCloudId.size() <= 128 &&
+        data.productName is string && data.productName.size() <= 200 &&
+        isNonNegativeNumber(data.quantity) &&
+        isNonNegativeNumber(data.priceUsd);
+    }
+
+    function isValidDeliveryNote(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.noteNumber is string && data.noteNumber.size() <= 100 &&
+        data.status in ['ENTREGADO', 'FACTURADO', 'ANULADO'] &&
+        (!('totalEstimatedUsd' in data) || isNonNegativeNumber(data.totalEstimatedUsd));
+    }
+
+    function isValidDeliveryNoteItem(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.deliveryNoteCloudId is string && data.deliveryNoteCloudId.size() <= 128 &&
+        isNonNegativeNumber(data.quantity) &&
+        isNonNegativeNumber(data.priceUsd);
+    }
+
+    function isValidOrder(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.orderNumber is string && data.orderNumber.size() <= 100 &&
+        data.status in ['PENDIENTE', 'EN_PREPARACION', 'LISTO', 'ENTREGADO', 'CANCELADO'] &&
+        data.paymentStatus in ['POR_COBRAR', 'PAGADO', 'DEVUELTO'] &&
+        isNonNegativeNumber(data.totalUsd);
+    }
+
+    function isValidOrderItem(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.orderCloudId is string && data.orderCloudId.size() <= 128 &&
+        isNonNegativeNumber(data.quantity) &&
+        isNonNegativeNumber(data.priceUsd);
+    }
+
+    function isValidDeviceRecord(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.deviceModel is string && data.deviceModel.size() <= 128 &&
+        data.googleEmail is string && data.googleEmail.size() <= 200;
+    }
+
+    function isValidCatalogState(data) {
+      return data.keys().hasAll(['v', 'slug', 'negocioId', 'pub', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['v', 'slug', 'negocioId', 'pub', 'createdAt', 'updatedAt']) &&
+        data.v is int && data.v >= 1 &&
+        data.slug is string && data.slug.size() <= 80 &&
+        data.negocioId is string && data.negocioId.size() <= 64 &&
+        data.pub is map && data.pub.size() <= 400 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -150,10 +247,30 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
-    // --- Admin Registry ---
+    // --- Admin Registry (strictly read-only for self, managed via Admin SDK / console) ---
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && isOwner(adminId);
       allow list, write: if false;
+    }
+
+    // --- Account Licenses ---
+    // Read own license by verified email; only /admins/{uid} can list, activate, extend, modify, or delete.
+    // Normal users may ONLY create an inactive LIMITED registration request for their own verified email.
+    match /account_licenses/{licId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(licId) &&
+        (
+          isAdmin() ||
+          (resource != null &&
+            request.auth.token.email is string &&
+            resource.data.email == request.auth.token.email.lower())
+        );
+      allow list: if isAdmin();
+      allow create: if isValidId(licId) && (
+        isAdmin() ||
+        (isVerifiedUser() && isValidInactiveSelfRegisteredLicense(incoming()))
+      );
+      allow update, delete: if isAdmin() && isValidId(licId);
     }
 
     // --- Isolated User PII ---
@@ -175,6 +292,98 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt']);
       allow delete: if false;
+    }
+
+    // --- Operational Per-Document Collections (Owner / Admin Only) ---
+    match /users/{userId}/products/{productId} {
+      allow read: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create, update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidId(productId) &&
+        (isOwner(userId) || isAdmin()) &&
+        isValidProduct(incoming(), userId);
+      allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(productId) && (isOwner(userId) || isAdmin());
+    }
+
+    match /users/{userId}/sales/{saleId} {
+      allow read: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create, update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidId(saleId) &&
+        (isOwner(userId) || isAdmin()) &&
+        isValidSale(incoming(), userId);
+      allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(saleId) && isAdmin();
+    }
+
+    match /users/{userId}/sale_items/{itemId} {
+      allow read: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create, update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidId(itemId) &&
+        (isOwner(userId) || isAdmin()) &&
+        isValidSaleItem(incoming(), userId);
+      allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(itemId) && isAdmin();
+    }
+
+    match /users/{userId}/delivery_notes/{noteId} {
+      allow read: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create, update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidId(noteId) &&
+        (isOwner(userId) || isAdmin()) &&
+        isValidDeliveryNote(incoming(), userId);
+      allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(noteId) && isAdmin();
+    }
+
+    match /users/{userId}/delivery_note_items/{itemId} {
+      allow read: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create, update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidId(itemId) &&
+        (isOwner(userId) || isAdmin()) &&
+        isValidDeliveryNoteItem(incoming(), userId);
+      allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(itemId) && isAdmin();
+    }
+
+    match /users/{userId}/orders/{orderId} {
+      allow read: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create, update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidId(orderId) &&
+        (isOwner(userId) || isAdmin()) &&
+        isValidOrder(incoming(), userId);
+      allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(orderId) && (isOwner(userId) || isAdmin());
+    }
+
+    match /users/{userId}/order_items/{itemId} {
+      allow read: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create, update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidId(itemId) &&
+        (isOwner(userId) || isAdmin()) &&
+        isValidOrderItem(incoming(), userId);
+      allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(itemId) && (isOwner(userId) || isAdmin());
+    }
+
+    match /users/{userId}/devices/{deviceId} {
+      allow read: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create, update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidId(deviceId) &&
+        (isOwner(userId) || isAdmin()) &&
+        isValidDeviceRecord(incoming(), userId);
+      allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(deviceId) && (isOwner(userId) || isAdmin());
+    }
+
+    match /users/{userId}/catalog/state {
+      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create, update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        (isOwner(userId) || isAdmin()) &&
+        isValidCatalogState(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
     }
 
     // --- Direct Cloud Encrypted Backups (users/{userId}/encrypted_backups/{backupId}) ---

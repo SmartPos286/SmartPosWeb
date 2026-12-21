@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import { usePos } from '../context/PosContext';
 import type { AppRoute } from '../types/models';
-import { ALL_SUBMODULES, MODULE_GROUPS, isSuperUser } from '../utils/permissions';
+import { ALL_SUBMODULES, MODULE_GROUPS } from '../utils/permissions';
 import { SmartPos286Logo } from './SmartPos286Logo';
 import { SuperuserMasterModal } from './SuperuserMasterModal';
 
@@ -355,7 +355,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <Info className="h-4 w-4" />
             </button>
 
-            {(isSuperUser(currentUser) || isGlobalAdmin) && (
+            {isGlobalAdmin && (
               <button
                 type="button"
                 onClick={() => setSuperUserModalOpen(true)}

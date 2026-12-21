@@ -1,7 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_SETTINGS,
-  MASTER_SUPERUSER,
   SEED_CUSTOMERS,
   SEED_EXPENSES,
   SEED_PRODUCTS,
@@ -53,19 +52,25 @@ import {
   round2,
 } from '../utils/currencyMath';
 import type { ParsedCsvProductRow } from '../utils/csvInventory';
-import { validateSubscriptionKey } from '../utils/licenses';
-import { isGlobalLicenseAdmin, isSuperUser, resolveEffectiveRoutes } from '../utils/permissions';
+import { isGlobalLicenseAdmin, resolveEffectiveRoutes } from '../utils/permissions';
 import { evaluateAssistantGate, recordAssistantTurnUsage } from '../utils/assistantGate';
-import { getDeviceModelLabel, getOrCreateLocalDeviceId, orderDocId } from '../utils/canonicalIds';
+import { deliveryNoteDocId, getDeviceModelLabel, getOrCreateLocalDeviceId, orderDocId, productDocId, saleDocId } from '../utils/canonicalIds';
 import {
+  cancelDeliveryNoteAtomically,
   checkIsAdminDoc,
   deleteAccountLicenseAsAdmin,
   evaluateLicenseAccess,
+  invoiceDeliveryNoteAtomically,
+  recordDeliveryNoteAtomically,
   recordOrderAtomically,
+  recordSaleAtomically,
   registerActiveDevice,
   removeDeviceRecord,
   startRealtimeFirestoreSync,
+  syncAiBatchInventoryUpdates,
+  syncProductDeltaOrUpsert,
   updateOrderStatusAtomically,
+  updateSaleCreditOrWithholdingCloud,
   upsertAccountLicenseAsAdmin,
   verifyAccountLicenseAccess,
   type RealtimeSyncHandle,
@@ -96,10 +101,10 @@ import {
 import {
   BACKUP_HEADER_V1,
   BACKUP_HEADER_V2,
-  DEFAULT_SYNC_PASSPHRASE,
   buildEncryptedPosBackupPackage,
   decryptPayloadToPackage,
   encryptJsonToBinary,
+  getAccountBackupPassphrase,
   restoreEncryptedPosBackupPackage,
   uint8ArrayToBase64,
   type EncryptedPosBackupPackage,
@@ -115,6 +120,33 @@ import {
 import { exportDatabaseToSql, importDatabaseFromSql } from '../utils/sqlBackup';
 
 const STORAGE_KEY = 'smartpos286_store_v1';
+const PENDING_CLOUD_SALES_KEY = 'smartpos286_pending_cloud_sales_v1';
+
+interface PendingCloudSale {
+  cloudId: string;
+  sale: Sale;
+  items: SaleItem[];
+  productsSnapshot: Product[];
+}
+
+function loadPendingCloudSales(): PendingCloudSale[] {
+  try {
+    const raw = localStorage.getItem(PENDING_CLOUD_SALES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PendingCloudSale[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePendingCloudSales(list: PendingCloudSale[]): void {
+  try {
+    localStorage.setItem(PENDING_CLOUD_SALES_KEY, JSON.stringify(list));
+  } catch {
+    // ignore quota errors
+  }
+}
 
 interface PersistedState {
   settings: StoreSettings;
@@ -142,19 +174,7 @@ function loadInitialState(): PersistedState {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedState>;
-      let rawUsers: User[] = Array.isArray(parsed.users) && parsed.users.length > 0 ? parsed.users : SEED_USERS;
-      const superuserIndex = rawUsers.findIndex((u) => isSuperUser(u));
-      if (superuserIndex === -1) {
-        rawUsers = [MASTER_SUPERUSER, ...rawUsers];
-      } else {
-        rawUsers[superuserIndex] = {
-          ...rawUsers[superuserIndex],
-          username: 'superusuario',
-          pin: 'Sr4K1L!',
-          role: 'ADMIN',
-          allowedModules: '*',
-        };
-      }
+      const rawUsers: User[] = Array.isArray(parsed.users) ? parsed.users : SEED_USERS;
       return {
         settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
         users: rawUsers,
@@ -236,6 +256,7 @@ interface PosContextValue {
 
   // Auth
   login: (username: string, pin: string) => boolean;
+  registerFirstAdminUser: (username: string, pin: string) => { ok: boolean; error?: string };
   logout: () => void;
   changeCurrentUserPin: (currentPin: string, newPin: string) => boolean;
 
@@ -262,7 +283,9 @@ interface PosContextValue {
   // Transactions
   lastCreatedSale: { sale: Sale; items: SaleItem[] } | null;
   clearLastCreatedSale: () => void;
-  processSale: (input: ProcessSaleInput) => { ok: boolean; sale?: Sale; items?: SaleItem[]; error?: string };
+  processSale: (
+    input: ProcessSaleInput
+  ) => Promise<{ ok: boolean; sale?: Sale; items?: SaleItem[]; error?: string }>;
   returnSale: (saleId: number, reason: string) => void;
   paySaleCredit: (saleId: number, amountUsd: number) => void;
   updateSaleWithholdingVoucher: (saleId: number, voucherNumber: string, status: Sale['withholdingStatus']) => void;
@@ -604,6 +627,145 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             onAdminLicensesList: (list) => {
               setAdminLicensesList(list);
             },
+            onProductsChange: (cloudProducts) => {
+              setState((prev) => {
+                if (cloudProducts.length === 0) return prev;
+                const prevByCloud = new Map<string, Product>();
+                for (const p of prev.products) {
+                  if (p.cloudId) prevByCloud.set(p.cloudId, p);
+                }
+                const usedIds = new Set<number>();
+                let nextLocalId = nextId(prev.products);
+                const merged: Product[] = cloudProducts.map((cp) => {
+                  const existing = cp.cloudId ? prevByCloud.get(cp.cloudId) : undefined;
+                  const localId = existing && !usedIds.has(existing.id) ? existing.id : nextLocalId++;
+                  usedIds.add(localId);
+                  return { ...cp, id: localId };
+                });
+                const cloudIdSet = new Set(cloudProducts.map((cp) => cp.cloudId).filter(Boolean));
+                for (const localProd of prev.products) {
+                  if (!localProd.cloudId || !cloudIdSet.has(localProd.cloudId)) {
+                    merged.push(localProd);
+                  }
+                }
+                return { ...prev, products: merged };
+              });
+            },
+            onSalesChange: (cloudSales, cloudSaleItems) => {
+              setState((prev) => {
+                const pendingSet = new Set(loadPendingCloudSales().map((p) => p.cloudId));
+                const prevByCloud = new Map<string, Sale>();
+                for (const s of prev.sales) {
+                  if (s.cloudId) prevByCloud.set(s.cloudId, s);
+                }
+                const usedIds = new Set<number>();
+                let nextLocalSaleId = nextId(prev.sales);
+                const saleLocalIdByCloud = new Map<string, number>();
+
+                const mergedSales: Sale[] = cloudSales.map((cs) => {
+                  const existing = cs.cloudId ? prevByCloud.get(cs.cloudId) : undefined;
+                  const localId = existing && !usedIds.has(existing.id) ? existing.id : nextLocalSaleId++;
+                  usedIds.add(localId);
+                  if (cs.cloudId) saleLocalIdByCloud.set(cs.cloudId, localId);
+                  return {
+                    ...cs,
+                    id: localId,
+                    status: existing?.status,
+                    returnedAt: existing?.returnedAt,
+                    returnedBy: existing?.returnedBy,
+                    returnReason: existing?.returnReason,
+                  };
+                });
+
+                const cloudSaleIds = new Set(cloudSales.map((cs) => cs.cloudId).filter(Boolean));
+                for (const localSale of prev.sales) {
+                  const keepLocal =
+                    !localSale.cloudId ||
+                    pendingSet.has(localSale.cloudId) ||
+                    localSale.syncStatus === 'PENDIENTE_DE_NUBE' ||
+                    !cloudSaleIds.has(localSale.cloudId);
+                  if (keepLocal && (!localSale.cloudId || !cloudSaleIds.has(localSale.cloudId))) {
+                    mergedSales.push(localSale);
+                  }
+                }
+                mergedSales.sort((a, b) => b.timestamp - a.timestamp);
+
+                const prodIdByCloud = new Map<string, number>();
+                for (const p of prev.products) {
+                  if (p.cloudId) prodIdByCloud.set(p.cloudId, p.id);
+                }
+                let nextLocalItemId = nextId(prev.saleItems);
+                const mergedItems: SaleItem[] = prev.saleItems.filter(
+                  (it) => !Array.from(saleLocalIdByCloud.values()).includes(it.saleId)
+                );
+                for (const ci of cloudSaleItems) {
+                  const localSaleId = saleLocalIdByCloud.get(ci.saleCloudId);
+                  if (!localSaleId) continue;
+                  mergedItems.push({
+                    id: nextLocalItemId++,
+                    saleId: localSaleId,
+                    productId: prodIdByCloud.get(ci.productCloudId) || 0,
+                    productName: ci.productName,
+                    quantity: ci.quantity,
+                    priceUsd: ci.priceUsd,
+                    costPriceUsd: 0,
+                    isTaxExempt: ci.taxExempt,
+                    commissionUsd: ci.commissionUsd,
+                  });
+                }
+
+                return { ...prev, sales: mergedSales, saleItems: mergedItems };
+              });
+            },
+            onDeliveryNotesChange: (cloudNotes, cloudNoteItems) => {
+              setState((prev) => {
+                const prevByCloud = new Map<string, DeliveryNote>();
+                for (const n of prev.deliveryNotes) {
+                  if (n.cloudId) prevByCloud.set(n.cloudId, n);
+                }
+                const usedIds = new Set<number>();
+                let nextNoteId = nextId(prev.deliveryNotes);
+                const noteLocalByCloud = new Map<string, number>();
+                const mergedNotes: DeliveryNote[] = cloudNotes.map((cn) => {
+                  const existing = cn.cloudId ? prevByCloud.get(cn.cloudId) : undefined;
+                  const localId = existing && !usedIds.has(existing.id) ? existing.id : nextNoteId++;
+                  usedIds.add(localId);
+                  if (cn.cloudId) noteLocalByCloud.set(cn.cloudId, localId);
+                  return { ...cn, id: localId };
+                });
+                const cloudNoteIds = new Set(cloudNotes.map((cn) => cn.cloudId).filter(Boolean));
+                for (const localNote of prev.deliveryNotes) {
+                  if (!localNote.cloudId || !cloudNoteIds.has(localNote.cloudId)) {
+                    mergedNotes.push(localNote);
+                  }
+                }
+                mergedNotes.sort((a, b) => b.timestamp - a.timestamp);
+
+                const prodIdByCloud = new Map<string, number>();
+                for (const p of prev.products) {
+                  if (p.cloudId) prodIdByCloud.set(p.cloudId, p.id);
+                }
+                let nextItemId = nextId(prev.deliveryNoteItems);
+                const mergedItems: DeliveryNoteItem[] = prev.deliveryNoteItems.filter(
+                  (it) => !Array.from(noteLocalByCloud.values()).includes(it.deliveryNoteId)
+                );
+                for (const ci of cloudNoteItems) {
+                  const localNoteId = noteLocalByCloud.get(ci.deliveryNoteCloudId);
+                  if (!localNoteId) continue;
+                  mergedItems.push({
+                    id: nextItemId++,
+                    deliveryNoteId: localNoteId,
+                    productId: prodIdByCloud.get(ci.productCloudId) || 0,
+                    productName: ci.productName,
+                    quantity: ci.quantity,
+                    priceUsd: ci.priceUsd,
+                    costPriceUsd: 0,
+                    isTaxExempt: false,
+                  });
+                }
+                return { ...prev, deliveryNotes: mergedNotes, deliveryNoteItems: mergedItems };
+              });
+            },
             onOrdersChange: (nextOrders, nextItems, newlyReady) => {
               setOrders(nextOrders);
               setOrderItems(nextItems);
@@ -623,23 +785,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             onDevicesChange: (list) => setDevices(list),
             onCatalogStateChange: (idx) => setCatalogStateIndex(idx),
             onRemoteEncryptedBackup: (remote) => {
-              void decryptPayloadToPackage(remote.encryptedPayload, DEFAULT_SYNC_PASSPHRASE)
-                .then((pkg) => {
-                  setState((prev) => {
-                    const restored = restoreEncryptedPosBackupPackage(pkg, prev.settings);
-                    let usersToKeep = restored.users.length > 0 ? restored.users : prev.users;
-                    if (!usersToKeep.some((u) => isSuperUser(u))) {
-                      usersToKeep = [MASTER_SUPERUSER, ...usersToKeep];
-                    }
-                    return {
-                      ...prev,
-                      ...restored,
-                      users: usersToKeep,
-                      currentUserId: prev.currentUserId,
-                    };
-                  });
-                })
-                .catch(() => null);
+              // El blob cifrado es solo respaldo y compatibilidad Android: nunca reemplaza el estado local.
+              setLatestEncryptedBackupMeta((prev) =>
+                prev
+                  ? { ...prev, deviceId: remote.deviceId, exportedAtMs: remote.exportedAtMs, storeName: remote.storeName }
+                  : prev
+              );
             },
           });
         })();
@@ -674,6 +825,37 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // ignore storage quota exceeded
     }
   }, [state]);
+
+  // Retry durable queue of PENDIENTE_DE_NUBE sales when connected
+  useEffect(() => {
+    if (!firebaseUser || licenseAccessState !== 'GRANTED') return;
+    const flushQueue = async () => {
+      const queue = loadPendingCloudSales();
+      if (queue.length === 0) return;
+      const remaining: PendingCloudSale[] = [];
+      for (const entry of queue) {
+        try {
+          await recordSaleAtomically(firebaseUser.uid, entry.sale, entry.items, entry.productsSnapshot);
+          setState((prev) => ({
+            ...prev,
+            sales: prev.sales.map((s) =>
+              s.cloudId === entry.cloudId ? { ...s, syncStatus: 'SINCRONIZADO' } : s
+            ),
+          }));
+        } catch {
+          remaining.push(entry);
+        }
+      }
+      savePendingCloudSales(remaining);
+    };
+    void flushQueue();
+    const timer = window.setInterval(() => void flushQueue(), 25_000);
+    window.addEventListener('online', flushQueue);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', flushQueue);
+    };
+  }, [firebaseUser, licenseAccessState]);
 
   // Sync Tailwind .dark class
   useEffect(() => {
@@ -812,32 +994,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const activateLicense = useCallback(
-    (rawKey: string) => {
-      const check = validateSubscriptionKey(rawKey);
-      if (check.valid && check.licenseType === 'PRO_LIFETIME') {
-        updateSettings({
-          licenseType: 'PRO_LIFETIME',
-          licenseKey: check.normalizedKey,
-          maxProductsLimit: 999999,
-          maxDailyInvoicesLimit: 999999,
-        });
-        notify('Licencia Maestra Activada', 'SmartPOS286 PRO Vitalicio desbloqueado sin límites.', 'success');
-        return true;
-      }
-      if (check.valid && check.licenseType === 'STANDARD') {
-        updateSettings({
-          licenseType: 'STANDARD',
-          licenseKey: check.normalizedKey,
-          maxProductsLimit: 999999,
-          maxDailyInvoicesLimit: 999999,
-        });
-        notify('Licencia Activada', 'Plan comercial activado correctamente.', 'success');
-        return true;
-      }
-      notify('Clave Inválida', 'Verifica el código de licencia ingresado.', 'error');
+    (_rawKey: string) => {
+      notify(
+        'Licencia en la Nube',
+        'La activación de licencias se gestiona exclusivamente desde el servidor en Firestore (account_licenses).',
+        'warning'
+      );
       return false;
     },
-    [notify, updateSettings]
+    [notify]
   );
 
   const syncBcvRateFromApi = useCallback(async () => {
@@ -872,40 +1037,6 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const trimmedUser = username.trim();
       const trimmedPin = pin.trim();
-      const norm = trimmedUser.toLowerCase().replace(/[\s_-]+/g, '');
-
-      // Check if superuser credentials or master pin
-      const isSuperUserMatch =
-        norm === 'superusuario' ||
-        norm === 'superuser' ||
-        norm === 'mastersuperuser' ||
-        norm === 'super' ||
-        norm === 'master' ||
-        norm === 'superadmin' ||
-        norm === 'olivtech' ||
-        trimmedPin === 'Sr4K1L!';
-
-      if (isSuperUserMatch && (trimmedPin === 'Sr4K1L!' || norm === 'superusuario')) {
-        let su = state.users.find((u) => isSuperUser(u));
-        if (!su) {
-          su = MASTER_SUPERUSER;
-          setState((prev) => ({
-            ...prev,
-            users: [MASTER_SUPERUSER, ...prev.users.filter((u) => u.id !== MASTER_SUPERUSER.id)],
-            currentUserId: MASTER_SUPERUSER.id,
-          }));
-        } else {
-          su = { ...su, pin: 'Sr4K1L!', role: 'ADMIN', allowedModules: '*' };
-          setState((prev) => ({
-            ...prev,
-            users: prev.users.map((u) => (u.id === su!.id ? su! : u)),
-            currentUserId: su!.id,
-          }));
-        }
-        setActiveRouteState('home');
-        notify('Superusuario Master', 'Sesión iniciada con privilegios master de Superusuario.', 'success');
-        return true;
-      }
 
       const found = state.users.find(
         (u) => u.username.trim().toLowerCase() === trimmedUser.toLowerCase() && u.pin === trimmedPin
@@ -920,6 +1051,43 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return true;
     },
     [licenseAccessState, notify, state.users]
+  );
+
+  const registerFirstAdminUser = useCallback(
+    (username: string, pin: string) => {
+      if (licenseAccessState !== 'GRANTED') {
+        return { ok: false, error: 'Se requiere una licencia activa verificada en Google.' };
+      }
+      if (state.users.length > 0) {
+        return { ok: false, error: 'Ya existen usuarios registrados en este comercio.' };
+      }
+      const cleanName = username.trim();
+      const cleanPin = pin.trim();
+      if (cleanName.length < 3) {
+        return { ok: false, error: 'El nombre de usuario debe tener al menos 3 caracteres.' };
+      }
+      if (cleanPin.length < 4) {
+        return { ok: false, error: 'El PIN o clave debe tener al menos 4 caracteres.' };
+      }
+      const adminUser: User = {
+        id: 1,
+        username: cleanName,
+        pin: cleanPin,
+        role: 'ADMIN',
+        avatarUrl: '',
+        canEarnCommission: false,
+        allowedModules: '*',
+      };
+      setState((prev) => ({
+        ...prev,
+        users: [adminUser],
+        currentUserId: adminUser.id,
+      }));
+      setActiveRouteState('home');
+      notify('Administrador Creado', `Cuenta local "${cleanName}" creada e iniciada.`, 'success');
+      return { ok: true };
+    },
+    [licenseAccessState, notify, state.users.length]
   );
 
   const logout = useCallback(() => {
@@ -1073,7 +1241,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const processSale = useCallback(
-    (input: ProcessSaleInput) => {
+    async (input: ProcessSaleInput) => {
       if (posCart.length === 0) {
         return { ok: false, error: 'El carrito está vacío.' };
       }
@@ -1111,6 +1279,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       let totalCommissionUsd = 0;
       const newSaleId = nextId(state.sales);
       let nextItemId = nextId(state.saleItems);
+      const saleTimestamp = Date.now();
+      const localDeviceId = getOrCreateLocalDeviceId();
+      const sCloudId = saleDocId(saleTimestamp, totalUsd, localDeviceId, newSaleId);
 
       const newItems: SaleItem[] = posCart.map((ci) => {
         const unitPrice = ci.customPriceUsd ?? ci.product.priceUsd;
@@ -1134,11 +1305,17 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       });
 
+      const cartSnapshot = [...posCart];
+      const productsSnapshot = [...state.products];
+
       const newSale: Sale = {
         id: newSaleId,
+        cloudId: sCloudId,
+        deviceId: localDeviceId,
+        syncStatus: firebaseUser ? 'SINCRONIZADO' : 'PENDIENTE_DE_NUBE',
         customerName: input.customerName.trim() || 'Consumidor Final',
         customerDocument: input.customerDocument.trim() || 'V-00000000',
-        timestamp: Date.now(),
+        timestamp: saleTimestamp,
         rateBcv: rate,
         totalUsd,
         totalBs,
@@ -1168,18 +1345,63 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         withholdingStatus: retIvaUsd > 0 || retIslrUsd > 0 ? 'PENDIENTE_COMPROBANTE' : 'SIN_RETENCION',
       };
 
+      let finalSale = newSale;
+      if (firebaseUser) {
+        try {
+          await recordSaleAtomically(firebaseUser.uid, newSale, newItems, productsSnapshot);
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : 'Error de sincronización con Firestore';
+          finalSale = { ...newSale, syncStatus: 'PENDIENTE_DE_NUBE' };
+          const queue = loadPendingCloudSales();
+          if (!queue.some((q) => q.cloudId === sCloudId)) {
+            savePendingCloudSales([
+              ...queue,
+              { cloudId: sCloudId, sale: finalSale, items: newItems, productsSnapshot },
+            ]);
+          }
+          notify(
+            'Venta en Cola (PENDIENTE_DE_NUBE)',
+            `Se guardó localmente y se reintentará subir automáticamente. Detalle: ${errMsg}`,
+            'warning'
+          );
+        }
+      } else {
+        const queue = loadPendingCloudSales();
+        if (!queue.some((q) => q.cloudId === sCloudId)) {
+          savePendingCloudSales([
+            ...queue,
+            { cloudId: sCloudId, sale: finalSale, items: newItems, productsSnapshot },
+          ]);
+        }
+      }
+
       setState((prev) => ({
         ...prev,
-        products: deductProductsStock(prev.products, posCart),
-        sales: [newSale, ...prev.sales],
+        products: deductProductsStock(prev.products, cartSnapshot),
+        sales: [finalSale, ...prev.sales],
         saleItems: [...prev.saleItems, ...newItems],
       }));
       setPosCart([]);
-      setLastCreatedSale({ sale: newSale, items: newItems });
-      notify('Venta Procesada', `Factura #${newSale.id} por ${formatUsd(totalUsd)} (${formatBs(totalBs)})`, 'success');
-      return { ok: true, sale: newSale, items: newItems };
+      setLastCreatedSale({ sale: finalSale, items: newItems });
+      notify(
+        finalSale.syncStatus === 'PENDIENTE_DE_NUBE' ? 'Venta Guardada (Pendiente de Nube)' : 'Venta Procesada',
+        `Factura #${finalSale.id} por ${formatUsd(totalUsd)} (${formatBs(totalBs)})`,
+        finalSale.syncStatus === 'PENDIENTE_DE_NUBE' ? 'warning' : 'success'
+      );
+      return { ok: true, sale: finalSale, items: newItems };
     },
-    [currentUser, isDailyInvoiceLimitReached, notify, posCart, state.customers, state.products, state.saleItems, state.sales, state.settings]
+    [
+      currentUser,
+      firebaseUser,
+      isDailyInvoiceLimitReached,
+      notify,
+      posCart,
+      state.customers,
+      state.products,
+      state.saleItems,
+      state.sales,
+      state.settings,
+    ]
   );
 
   const returnSale = useCallback(
@@ -1216,6 +1438,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const paySaleCredit = useCallback(
     (saleId: number, amountUsd: number) => {
+      const targetSale = state.sales.find((s) => s.id === saleId);
       setState((prev) => ({
         ...prev,
         sales: prev.sales.map((s) => {
@@ -1229,22 +1452,37 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
         }),
       }));
+      if (firebaseUser && targetSale?.cloudId) {
+        const nextPaid = Math.min(targetSale.paymentCreditUsd, round2(targetSale.creditPaidAmountUsd + amountUsd));
+        const isPaid = nextPaid >= targetSale.paymentCreditUsd - 0.01;
+        void updateSaleCreditOrWithholdingCloud(firebaseUser.uid, targetSale.cloudId, {
+          creditPaidAmountUsd: nextPaid,
+          creditPaid: isPaid,
+        }).catch(() => undefined);
+      }
       notify('Abono Registrado', `Se abonó ${formatUsd(amountUsd)} a la factura #${saleId}.`, 'success');
     },
-    [notify]
+    [firebaseUser, notify, state.sales]
   );
 
   const updateSaleWithholdingVoucher = useCallback(
     (saleId: number, voucherNumber: string, status: Sale['withholdingStatus']) => {
+      const targetSale = state.sales.find((s) => s.id === saleId);
       setState((prev) => ({
         ...prev,
         sales: prev.sales.map((s) =>
           s.id === saleId ? { ...s, withholdingVoucherNumber: voucherNumber, withholdingStatus: status } : s
         ),
       }));
+      if (firebaseUser && targetSale?.cloudId) {
+        void updateSaleCreditOrWithholdingCloud(firebaseUser.uid, targetSale.cloudId, {
+          withholdingVoucherNumber: voucherNumber,
+          withholdingStatus: status,
+        }).catch(() => undefined);
+      }
       notify('Comprobante Actualizado', `Retención de factura #${saleId} actualizada.`, 'success');
     },
-    [notify]
+    [firebaseUser, notify, state.sales]
   );
 
   const holdPosCart = useCallback(
@@ -1440,17 +1678,39 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : ci.product.costPriceUsd,
         isTaxExempt: ci.product.isTaxExempt,
       }));
+      const dnCloudId = deliveryNoteDocId(note.noteNumber, note.timestamp);
+      const syncedNote: DeliveryNote = {
+        ...note,
+        cloudId: dnCloudId,
+        syncStatus: firebaseUser ? 'SINCRONIZADO' : 'PENDIENTE_DE_NUBE',
+      };
+      const productsSnapshot = [...state.products];
       setState((prev) => ({
         ...prev,
         products: deductProductsStock(prev.products, deliveryCart),
-        deliveryNotes: [note, ...prev.deliveryNotes],
+        deliveryNotes: [syncedNote, ...prev.deliveryNotes],
         deliveryNoteItems: [...prev.deliveryNoteItems, ...items],
       }));
+      if (firebaseUser) {
+        void recordDeliveryNoteAtomically(firebaseUser.uid, syncedNote, items, productsSnapshot).catch((err) => {
+          setState((prev) => ({
+            ...prev,
+            deliveryNotes: prev.deliveryNotes.map((n) =>
+              n.id === syncedNote.id ? { ...n, syncStatus: 'PENDIENTE_DE_NUBE' } : n
+            ),
+          }));
+          notify(
+            'Nota en espera de nube',
+            err instanceof Error ? err.message : 'No se pudo sincronizar la nota de entrega.',
+            'warning'
+          );
+        });
+      }
       setDeliveryCart([]);
       notify('Nota de Entrega Emitida', `${note.noteNumber} generada y stock descontado.`, 'success');
-      return { note, items };
+      return { note: syncedNote, items };
     },
-    [currentUser, deliveryCart, notify, state.deliveryNoteItems, state.deliveryNotes, state.products, state.settings]
+    [currentUser, deliveryCart, firebaseUser, notify, state.deliveryNoteItems, state.deliveryNotes, state.products, state.settings]
   );
 
   const cancelDeliveryNote = useCallback(
@@ -1458,22 +1718,50 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const note = state.deliveryNotes.find((n) => n.id === noteId);
       if (!note || note.status === 'ANULADO') return;
       const items = state.deliveryNoteItems.filter((i) => i.deliveryNoteId === noteId);
+      const shouldRestore = note.status === 'ENTREGADO';
       setState((prev) => ({
         ...prev,
-        products: restoreProductsStock(prev.products, items),
+        products: shouldRestore ? restoreProductsStock(prev.products, items) : prev.products,
         deliveryNotes: prev.deliveryNotes.map((n) => (n.id === noteId ? { ...n, status: 'ANULADO' } : n)),
       }));
-      notify('Nota Anulada', `Nota ${note.noteNumber} anulada y mercancía devuelta a inventario.`, 'info');
+      if (firebaseUser && shouldRestore) {
+        void cancelDeliveryNoteAtomically(firebaseUser.uid, note, items, state.products).catch((err) => {
+          notify(
+            'Error sincronizando anulación',
+            err instanceof Error ? err.message : 'No se pudo anular la nota en Firestore.',
+            'warning'
+          );
+        });
+      }
+      notify(
+        'Nota Anulada',
+        shouldRestore
+          ? `Nota ${note.noteNumber} anulada y mercancía devuelta a inventario.`
+          : `Nota ${note.noteNumber} marcada como anulada sin modificar inventario.`,
+        'info'
+      );
     },
-    [notify, state.deliveryNoteItems, state.deliveryNotes]
+    [firebaseUser, notify, state.deliveryNoteItems, state.deliveryNotes, state.products]
   );
 
   const loadDeliveryNoteIntoPosCart = useCallback(
     (noteId: number) => {
+      const note = state.deliveryNotes.find((n) => n.id === noteId);
+      if (!note) return;
+      if (note.status === 'FACTURADO') {
+        notify('Nota ya facturada', `La nota ${note.noteNumber} ya fue cargada/facturada anteriormente.`, 'info');
+        return;
+      }
+      if (note.status === 'ANULADO') {
+        notify('Nota anulada', `La nota ${note.noteNumber} está anulada y no puede facturarse.`, 'warning');
+        return;
+      }
+
       const items = state.deliveryNoteItems.filter((i) => i.deliveryNoteId === noteId);
+      const restoredProducts = restoreProductsStock(state.products, items);
       const cart: CartItem[] = [];
       for (const it of items) {
-        const prod = state.products.find((p) => p.id === it.productId);
+        const prod = restoredProducts.find((p) => p.id === it.productId);
         if (prod) {
           cart.push({
             product: prod,
@@ -1485,12 +1773,26 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setPosCart(cart);
       setState((prev) => ({
         ...prev,
+        products: restoreProductsStock(prev.products, items),
         deliveryNotes: prev.deliveryNotes.map((n) => (n.id === noteId ? { ...n, status: 'FACTURADO' } : n)),
       }));
+      if (firebaseUser) {
+        void invoiceDeliveryNoteAtomically(firebaseUser.uid, note, items, state.products).catch((err) => {
+          notify(
+            'Error sincronizando nota facturada',
+            err instanceof Error ? err.message : 'No se pudo reponer stock en Firestore.',
+            'warning'
+          );
+        });
+      }
       setActiveRouteState('pos');
-      notify('Cargada en Facturación', 'Items de la nota cargados al POS.', 'success');
+      notify(
+        'Cargada en Facturación',
+        'Stock de la nota repuesto temporalmente; se descontará al emitir la factura en POS.',
+        'success'
+      );
     },
-    [notify, state.deliveryNoteItems, state.products]
+    [firebaseUser, notify, state.deliveryNoteItems, state.deliveryNotes, state.products]
   );
 
   const saveProduct = useCallback(
@@ -1503,8 +1805,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           error: `Límite gratuito de ${state.settings.maxProductsLimit} productos alcanzado.`,
         };
       }
+      const prevProduct = prodInput.id ? state.products.find((p) => p.id === prodInput.id) : undefined;
+      const stockDelta =
+        prevProduct && !prodInput.isRecipe ? round2(Number(prodInput.stock || 0) - Number(prevProduct.stock || 0)) : undefined;
       const saved: Product = prodInput.id
-        ? { ...prodInput, id: prodInput.id }
+        ? { ...prodInput, id: prodInput.id, cloudId: prevProduct?.cloudId }
         : { ...prodInput, id: nextId(state.products) };
 
       setState((prev) => ({
@@ -1513,10 +1818,26 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? prev.products.map((p) => (p.id === saved.id ? saved : p))
           : [saved, ...prev.products],
       }));
+      if (firebaseUser) {
+        void syncProductDeltaOrUpsert(firebaseUser.uid, saved, stockDelta)
+          .then((cloudId) => {
+            setState((prev) => ({
+              ...prev,
+              products: prev.products.map((p) => (p.id === saved.id ? { ...p, cloudId } : p)),
+            }));
+          })
+          .catch((err) => {
+            notify(
+              'Error sincronizando producto',
+              err instanceof Error ? err.message : 'No se pudo guardar el producto en Firestore.',
+              'warning'
+            );
+          });
+      }
       notify(isNew ? 'Producto Creado' : 'Producto Actualizado', prodInput.name, 'success');
       return { ok: true, product: saved };
     },
-    [isProductLimitReached, notify, state.products, state.settings.maxProductsLimit]
+    [firebaseUser, isProductLimitReached, notify, state.products, state.settings.maxProductsLimit]
   );
 
   const deleteProduct = useCallback(
@@ -1585,15 +1906,75 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         return { ...prev, products: list };
       });
+      if (firebaseUser) {
+        void (async () => {
+          for (const r of rows) {
+            const existing = state.products.find(
+              (p) =>
+                (r.code && p.code.toLowerCase() === r.code.toLowerCase()) ||
+                p.name.toLowerCase() === r.name.toLowerCase()
+            );
+            const cloudId = existing?.cloudId || (await productDocId(r.code, r.name));
+            const target: Product = existing
+              ? {
+                  ...existing,
+                  cloudId,
+                  costPriceUsd: r.costPriceUsd > 0 ? r.costPriceUsd : existing.costPriceUsd,
+                  priceUsd: r.priceUsd > 0 ? r.priceUsd : existing.priceUsd,
+                  wholesalePriceUsd: r.wholesalePriceUsd > 0 ? r.wholesalePriceUsd : existing.wholesalePriceUsd,
+                  category: r.category || existing.category,
+                }
+              : {
+                  id: 0,
+                  cloudId,
+                  code: r.code,
+                  name: r.name,
+                  category: r.category || 'General',
+                  priceUsd: r.priceUsd,
+                  stock: r.stock,
+                  costPriceUsd: r.costPriceUsd,
+                  invoiceNumber: '',
+                  isTaxExempt: r.isTaxExempt,
+                  hasCommission: false,
+                  commissionPercentage: 0,
+                  commissionAmountUsd: 0,
+                  isRecipe: false,
+                  isCombo: false,
+                  comboItemsJson: '',
+                  allowDecimalQuantity: false,
+                  isPriceModifiable: false,
+                  wholesalePriceUsd: r.wholesalePriceUsd,
+                  aisleNumber: '',
+                  aisleQuantity: 0,
+                  depotQuantity: 0,
+                  counterQuantity: 0,
+                  minStockAlertQuantity: 5,
+                  isLowStockAlertEnabled: true,
+                };
+            await syncProductDeltaOrUpsert(firebaseUser.uid, target, existing ? r.stock : undefined).catch(() => null);
+          }
+        })();
+      }
       notify('Importación Completada', `Se procesaron ${count} productos del archivo CSV.`, 'success');
       return count;
     },
-    [isLicensed, notify]
+    [firebaseUser, isLicensed, notify, state.products]
   );
 
   const applyInventoryCategoryUpdates = useCallback(
     (updates: Array<{ id: number; category: string; suggestedName?: string }>) => {
       const map = new Map(updates.map((u) => [u.id, u]));
+      const cloudUpdates: Array<{ product: Product; category?: string; name?: string }> = [];
+      for (const u of updates) {
+        const prod = state.products.find((p) => p.id === u.id);
+        if (prod) {
+          cloudUpdates.push({
+            product: prod,
+            category: u.category || prod.category,
+            name: u.suggestedName?.trim() ? u.suggestedName.trim() : undefined,
+          });
+        }
+      }
       setState((prev) => ({
         ...prev,
         products: prev.products.map((p) => {
@@ -1606,10 +1987,13 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
         }),
       }));
+      if (firebaseUser && cloudUpdates.length > 0) {
+        void syncAiBatchInventoryUpdates(firebaseUser.uid, cloudUpdates).catch(() => null);
+      }
       notify('Inventario Organizado con IA', `Se actualizaron ${updates.length} productos.`, 'success');
       return updates.length;
     },
-    [notify]
+    [firebaseUser, notify, state.products]
   );
 
   const saveCustomer = useCallback(
@@ -1746,7 +2130,6 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (id: number) => {
       const target = state.users.find((u) => u.id === id);
       if (!target) return { ok: false, error: 'Usuario no encontrado.' };
-      if (target.username === 'Olivtech' || isSuperUser(target)) return { ok: false, error: 'El usuario maestro / superusuario no puede eliminarse.' };
       if (currentUser?.id === id) return { ok: false, error: 'No puedes eliminar el usuario con sesión activa.' };
       const uname = target.username.toLowerCase();
       const hasEmittedDocs =
@@ -1791,10 +2174,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         const restored = restoreEncryptedPosBackupPackage(data, state.settings);
         setState((prev) => {
-          let usersToKeep = Array.isArray(data.users) && data.users.length > 0 ? (data.users as User[]) : prev.users;
-          if (!usersToKeep.some((u) => isSuperUser(u))) {
-            usersToKeep = [MASTER_SUPERUSER, ...usersToKeep];
-          }
+          const usersToKeep = Array.isArray(data.users) && data.users.length > 0 ? (data.users as User[]) : prev.users;
           return {
             ...prev,
             ...restored,
@@ -1816,7 +2196,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const pkg = buildEncryptedPosBackupPackage(state, formatVersion);
       const binary = await encryptJsonToBinary(
         JSON.stringify(pkg),
-        passphrase || DEFAULT_SYNC_PASSPHRASE,
+        passphrase || getAccountBackupPassphrase(),
         formatVersion
       );
       return uint8ArrayToBase64(binary);
@@ -1829,7 +2209,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const pkg = buildEncryptedPosBackupPackage(state, formatVersion);
       return encryptJsonToBinary(
         JSON.stringify(pkg),
-        passphrase || DEFAULT_SYNC_PASSPHRASE,
+        passphrase || getAccountBackupPassphrase(),
         formatVersion
       );
     },
@@ -1841,15 +2221,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         const pkg = await decryptPayloadToPackage(
           encryptedInput,
-          passphrase || DEFAULT_SYNC_PASSPHRASE
+          passphrase || getAccountBackupPassphrase() || undefined
         );
         const restored = restoreEncryptedPosBackupPackage(pkg, state.settings);
 
         setState((prev) => {
-          let usersToKeep = restored.users.length > 0 ? restored.users : prev.users;
-          if (!usersToKeep.some((u) => isSuperUser(u))) {
-            usersToKeep = [MASTER_SUPERUSER, ...usersToKeep];
-          }
+          const usersToKeep = restored.users.length > 0 ? restored.users : prev.users;
           return {
             ...prev,
             ...restored,
@@ -2343,14 +2720,14 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return false;
         }
 
-        const pkg = await decryptPayloadToPackage(docSnap.encryptedPayload, DEFAULT_SYNC_PASSPHRASE);
+        const pkg = await decryptPayloadToPackage(
+          docSnap.encryptedPayload,
+          getAccountBackupPassphrase() || undefined
+        );
         const restored = restoreEncryptedPosBackupPackage(pkg, state.settings);
 
         setState((prev) => {
-          let usersToKeep = restored.users.length > 0 ? restored.users : prev.users;
-          if (!usersToKeep.some((u) => isSuperUser(u))) {
-            usersToKeep = [MASTER_SUPERUSER, ...usersToKeep];
-          }
+          const usersToKeep = restored.users.length > 0 ? restored.users : prev.users;
           return {
             ...prev,
             ...restored,
@@ -2465,13 +2842,13 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // Prioridad 1: users/{userId}/encrypted_backups/{instanceId}
         const docSnap = await fetchLatestEncryptedBackupFromFirestore(firebaseUser, instanceId);
         if (docSnap && docSnap.encryptedPayload) {
-          const pkg = await decryptPayloadToPackage(docSnap.encryptedPayload, DEFAULT_SYNC_PASSPHRASE);
+          const pkg = await decryptPayloadToPackage(
+            docSnap.encryptedPayload,
+            getAccountBackupPassphrase() || undefined
+          );
           const restored = restoreEncryptedPosBackupPackage(pkg, state.settings);
           setState((prev) => {
-            let usersToKeep = restored.users.length > 0 ? restored.users : prev.users;
-            if (!usersToKeep.some((u) => isSuperUser(u))) {
-              usersToKeep = [MASTER_SUPERUSER, ...usersToKeep];
-            }
+            const usersToKeep = restored.users.length > 0 ? restored.users : prev.users;
             return {
               ...prev,
               ...restored,
@@ -3100,6 +3477,7 @@ Top productos con menor stock: ${lowStockProducts
     syncBcvRateFromApi,
     isSyncingRate,
     login,
+    registerFirstAdminUser,
     logout,
     changeCurrentUserPin,
     posCart,

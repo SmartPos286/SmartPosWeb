@@ -10,7 +10,7 @@ import {
 import {
   buildEncryptedPosBackupPackage,
   decryptPayloadToPackage,
-  DEFAULT_SYNC_PASSPHRASE,
+  getAccountBackupPassphrase,
   type EncryptedPosBackupPackage,
 } from '../utils/encryptedBackup';
 import type {
@@ -69,7 +69,7 @@ export class EncryptedBackupCloudService {
   public static async uploadLatestBackup(
     user: FirebaseUser,
     state: AppStatePayload,
-    passphrase = DEFAULT_SYNC_PASSPHRASE,
+    passphrase = getAccountBackupPassphrase(),
     formatVersion: 1 | 2 = 2,
     deviceInfo?: { deviceId?: string; deviceModel?: string }
   ): Promise<CloudBackupServiceResponse> {
@@ -97,7 +97,7 @@ export class EncryptedBackupCloudService {
    */
   public static async downloadAndDecryptLatestBackup(
     user: FirebaseUser,
-    passphrase = DEFAULT_SYNC_PASSPHRASE
+    passphrase = getAccountBackupPassphrase()
   ): Promise<{ ok: boolean; error?: string; pkg?: EncryptedPosBackupPackage; doc?: DirectEncryptedBackupDoc }> {
     try {
       if (!user) {

@@ -33,55 +33,7 @@ export const DEFAULT_SETTINGS: StoreSettings = {
   licensedClientEmail: '',
 };
 
-export const MASTER_SUPERUSER: User = {
-  id: 99,
-  username: 'superusuario',
-  pin: 'Sr4K1L!',
-  role: 'ADMIN',
-  avatarUrl: '',
-  canEarnCommission: false,
-  allowedModules: '*',
-};
-
-export const SEED_USERS: User[] = [
-  MASTER_SUPERUSER,
-  {
-    id: 1,
-    username: 'Olivtech',
-    pin: 'Sr4K1L!',
-    role: 'ADMIN',
-    avatarUrl: '',
-    canEarnCommission: true,
-    allowedModules: '*',
-  },
-  {
-    id: 2,
-    username: 'admin',
-    pin: '1234',
-    role: 'ADMIN',
-    avatarUrl: '',
-    canEarnCommission: false,
-    allowedModules: '*',
-  },
-  {
-    id: 3,
-    username: 'supervisor',
-    pin: '0000',
-    role: 'SUPERVISOR',
-    avatarUrl: '',
-    canEarnCommission: false,
-    allowedModules: '',
-  },
-  {
-    id: 4,
-    username: 'caja',
-    pin: '1111',
-    role: 'CASHIER',
-    avatarUrl: '',
-    canEarnCommission: true,
-    allowedModules: '',
-  },
-];
+export const SEED_USERS: User[] = [];
 
 export const SEED_PRODUCTS: Product[] = [
   {

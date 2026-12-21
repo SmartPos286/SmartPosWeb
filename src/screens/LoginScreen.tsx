@@ -20,6 +20,7 @@ export const LoginScreen: React.FC = () => {
   const {
     state,
     login,
+    registerFirstAdminUser,
     toggleTheme,
     setIsAboutOpen,
     firebaseUser,
@@ -35,11 +36,18 @@ export const LoginScreen: React.FC = () => {
   const [username, setUsername] = useState('');
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
+  const [setupError, setSetupError] = useState<string | null>(null);
 
   const isLicenseVerified = licenseAccessState === 'GRANTED' && Boolean(firebaseUser);
+  const needsFirstAdminSetup = isLicenseVerified && state.users.length === 0;
 
   const handleSubmitPin = (e: React.FormEvent) => {
     e.preventDefault();
+    if (needsFirstAdminSetup) {
+      const res = registerFirstAdminUser(username, pin);
+      setSetupError(res.ok ? null : res.error || 'No se pudo crear el administrador.');
+      return;
+    }
     login(username, pin);
   };
 
@@ -185,9 +193,24 @@ export const LoginScreen: React.FC = () => {
             </div>
 
             <form onSubmit={handleSubmitPin} className="space-y-4">
+              {needsFirstAdminSetup && (
+                <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3 text-xs text-indigo-800 dark:text-indigo-200">
+                  <p className="font-extrabold">Configuración inicial</p>
+                  <p className="mt-0.5 leading-relaxed">
+                    No hay operadores locales registrados. Crea el usuario administrador inicial para esta caja.
+                  </p>
+                </div>
+              )}
+
+              {setupError && (
+                <p role="alert" className="rounded-lg bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-600 dark:text-rose-300">
+                  {setupError}
+                </p>
+              )}
+
               <div>
                 <label className="mb-1 block text-xs font-bold text-slate-600 dark:text-slate-300">
-                  Usuario POS
+                  {needsFirstAdminSetup ? 'Nuevo Usuario Administrador' : 'Usuario POS'}
                 </label>
                 <div className="relative">
                   <UserIcon className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
@@ -198,7 +221,7 @@ export const LoginScreen: React.FC = () => {
                     required
                     autoFocus
                     autoComplete="username"
-                    placeholder="Escribe tu nombre de usuario"
+                    placeholder={needsFirstAdminSetup ? 'Ej. gerente' : 'Escribe tu nombre de usuario'}
                     className="w-full rounded-xl border border-slate-300 bg-slate-50 py-2.5 pl-10 pr-3 text-sm font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
                   />
                 </div>
@@ -206,7 +229,7 @@ export const LoginScreen: React.FC = () => {
 
               <div>
                 <label className="mb-1 block text-xs font-bold text-slate-600 dark:text-slate-300">
-                  PIN / Clave
+                  {needsFirstAdminSetup ? 'PIN / Clave Inicial (mín. 4 caracteres)' : 'PIN / Clave'}
                 </label>
                 <div className="relative">
                   <Lock className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
@@ -215,7 +238,7 @@ export const LoginScreen: React.FC = () => {
                     value={pin}
                     onChange={(e) => setPin(e.target.value)}
                     required
-                    autoComplete="current-password"
+                    autoComplete={needsFirstAdminSetup ? 'new-password' : 'current-password'}
                     placeholder="Ingresa tu PIN o clave"
                     className="w-full rounded-xl border border-slate-300 bg-slate-50 py-2.5 pl-10 pr-10 text-sm font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
                   />
@@ -233,7 +256,7 @@ export const LoginScreen: React.FC = () => {
                 type="submit"
                 className="min-h-[46px] w-full rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 py-3 text-sm font-extrabold text-white shadow-lg transition hover:opacity-95"
               >
-                Ingresar al Punto de Venta
+                {needsFirstAdminSetup ? 'Crear Administrador e Ingresar' : 'Ingresar al Punto de Venta'}
               </button>
             </form>
           </div>

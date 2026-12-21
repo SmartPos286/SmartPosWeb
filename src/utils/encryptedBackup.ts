@@ -24,8 +24,45 @@ import type {
 export const BACKUP_HEADER_V1 = 'CAJAPOS_ENC_JSON_V1';
 export const BACKUP_HEADER_V2 = 'CAJAPOS_ENC_GZIP_V2';
 
-/** Passphrase maestra predeterminada de sincronización */
-export const DEFAULT_SYNC_PASSPHRASE = 'CAJA_POS_SECURE_MASTER_SYNC_KEY_2026_V1';
+const ACCOUNT_BACKUP_PASSPHRASE_KEY = 'smartpos286_account_backup_passphrase_v1';
+
+/**
+ * Obtiene la passphrase de respaldo configurada por cuenta (localStorage)
+ * o mediante variable de entorno VITE_BACKUP_SYNC_PASSPHRASE.
+ * Nunca se incrusta ninguna clave literal en el código fuente.
+ */
+export function getAccountBackupPassphrase(): string {
+  try {
+    const stored = typeof localStorage !== 'undefined' ? localStorage.getItem(ACCOUNT_BACKUP_PASSPHRASE_KEY) : null;
+    if (stored && stored.trim().length > 0) return stored.trim();
+  } catch {
+    // ignore storage access errors
+  }
+  const envVal = (import.meta as any).env?.VITE_BACKUP_SYNC_PASSPHRASE;
+  return typeof envVal === 'string' && envVal.trim().length > 0 ? envVal.trim() : '';
+}
+
+export function setAccountBackupPassphrase(passphrase: string): void {
+  try {
+    const clean = passphrase.trim();
+    if (clean.length > 0) {
+      localStorage.setItem(ACCOUNT_BACKUP_PASSPHRASE_KEY, clean);
+    } else {
+      localStorage.removeItem(ACCOUNT_BACKUP_PASSPHRASE_KEY);
+    }
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+/**
+ * Solo para lectura temporal durante migración de respaldos antiguos (90 días).
+ * Se lee exclusivamente desde VITE_LEGACY_BACKUP_PASSPHRASE (sin literal en código).
+ */
+export function getLegacyBackupPassphraseForRead(): string {
+  const envVal = (import.meta as any).env?.VITE_LEGACY_BACKUP_PASSPHRASE;
+  return typeof envVal === 'string' && envVal.trim().length > 0 ? envVal.trim() : '';
+}
 
 /** Parámetros criptográficos exactos */
 export const PBKDF2_ITERATIONS = 65536;
@@ -361,7 +398,12 @@ export async function gzipDecompress(data: Uint8Array): Promise<Uint8Array> {
  */
 async function deriveAesKey(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
   const enc = new TextEncoder();
-  const keyString = passphrase && passphrase.trim().length > 0 ? passphrase.trim() : DEFAULT_SYNC_PASSPHRASE;
+  const keyString = passphrase ? passphrase.trim() : '';
+  if (!keyString) {
+    throw new Error(
+      'Falta la passphrase de cifrado de la cuenta. Configúrala en Ajustes o mediante VITE_BACKUP_SYNC_PASSPHRASE.'
+    );
+  }
   const baseKey = await crypto.subtle.importKey(
     'raw',
     enc.encode(keyString),
@@ -409,8 +451,14 @@ export async function encryptJsonToBinary(
   const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES_LENGTH));
   const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES_LENGTH));
 
-  // Derivar clave
-  const key = await deriveAesKey(passphrase || DEFAULT_SYNC_PASSPHRASE, salt);
+  // Derivar clave (obligatorio proveer passphrase de la cuenta o variable de entorno)
+  const resolvedPassphrase = (passphrase && passphrase.trim()) || getAccountBackupPassphrase();
+  if (!resolvedPassphrase) {
+    throw new Error(
+      'No se puede cifrar el respaldo sin una passphrase configurada. Ingresa una clave de cuenta en Ajustes.'
+    );
+  }
+  const key = await deriveAesKey(resolvedPassphrase, salt);
 
   // Cifrado AES-GCM con AAD (autenticando el header de 19 bytes)
   const cipherBuffer = await crypto.subtle.encrypt(
@@ -482,13 +530,23 @@ export async function decryptBinaryToJson(
   );
   const cipherBytes = fileBytes.subarray(HEADER_BYTES_LENGTH + SALT_BYTES_LENGTH + IV_BYTES_LENGTH);
 
-  // Derivar clave probando primero con la passphrase provista, o la predeterminada
+  // Derivar clave probando primero con la passphrase provista, luego la de cuenta, luego legado temporal por env
   const keyCandidates: string[] = [];
   if (passphrase && passphrase.trim().length > 0) {
     keyCandidates.push(passphrase.trim());
   }
-  if (!keyCandidates.includes(DEFAULT_SYNC_PASSPHRASE)) {
-    keyCandidates.push(DEFAULT_SYNC_PASSPHRASE);
+  const accountPass = getAccountBackupPassphrase();
+  if (accountPass && !keyCandidates.includes(accountPass)) {
+    keyCandidates.push(accountPass);
+  }
+  const legacyPass = getLegacyBackupPassphraseForRead();
+  if (legacyPass && !keyCandidates.includes(legacyPass)) {
+    keyCandidates.push(legacyPass);
+  }
+  if (keyCandidates.length === 0) {
+    throw new Error(
+      'Ingresa la passphrase de respaldo para descifrar este paquete (configúrala en Ajustes o en el diálogo de restauración).'
+    );
   }
 
   let decryptedBuffer: ArrayBuffer | null = null;
@@ -935,9 +993,16 @@ export async function decryptPayloadToPackage(
       const iv = base64ToUint8Array(parsedLegacy.iv);
       const ciphertext = base64ToUint8Array(parsedLegacy.ciphertext);
       const enc = new TextEncoder();
+      const legacyKey =
+        (passphrase && passphrase.trim()) ||
+        getAccountBackupPassphrase() ||
+        getLegacyBackupPassphraseForRead();
+      if (!legacyKey) {
+        throw new Error('Se requiere una passphrase para descifrar el respaldo legado.');
+      }
       const baseKey = await crypto.subtle.importKey(
         'raw',
-        enc.encode(passphrase || DEFAULT_SYNC_PASSPHRASE),
+        enc.encode(legacyKey),
         'PBKDF2',
         false,
         ['deriveKey']

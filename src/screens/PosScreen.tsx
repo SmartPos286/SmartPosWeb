@@ -122,7 +122,7 @@ export const PosScreen: React.FC = () => {
     setShowCheckout(true);
   };
 
-  const handleConfirmCheckout = (e: React.FormEvent) => {
+  const handleConfirmCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     if (remainingUsd > 0.05) {
       notify(
@@ -133,7 +133,7 @@ export const PosScreen: React.FC = () => {
       return;
     }
 
-    const res = processSale({
+    const res = await processSale({
       customerId: selectedCustomer?.id ?? null,
       customerName: selectedCustomer?.name ?? 'Consumidor Final',
       customerDocument: selectedCustomer?.documentId ?? 'V-00000000',

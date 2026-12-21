@@ -29,7 +29,7 @@ import { FIREBASE_PROJECT_INFO, sanitizeInstanceId } from '../firebase';
 import { authenticateImprenta } from '../services/imprentaDigitalService';
 import type { ImprentaDigitalConfig } from '../types/models';
 import { downloadBinaryFile, downloadTextFile } from '../utils/csvInventory';
-import { DEFAULT_SYNC_PASSPHRASE } from '../utils/encryptedBackup';
+import { getAccountBackupPassphrase, setAccountBackupPassphrase } from '../utils/encryptedBackup';
 import { exportModuleTablePdf } from '../utils/pdfExport';
 
 type ConfirmModalState =
@@ -1454,8 +1454,8 @@ export const SettingsScreen: React.FC = () => {
 
             <p className="text-xs text-slate-600 dark:text-slate-300">
               {passphraseModal.mode === 'EXPORT'
-                ? 'Introduce una contraseña personalizada o déjalo vacío para usar la Clave Maestra de Sincronización Automática con la app de Android.'
-                : 'Ingresa la contraseña personalizada o déjalo en blanco para usar la Clave Maestra de Sincronización Automática.'}
+                ? 'Introduce la passphrase de cifrado de tu cuenta (obligatoria si no definiste VITE_BACKUP_SYNC_PASSPHRASE).'
+                : 'Ingresa la passphrase de cifrado usada al crear el respaldo para poder descifrarlo.'}
             </p>
 
             <div className="space-y-1.5">
@@ -1464,16 +1464,23 @@ export const SettingsScreen: React.FC = () => {
                 autoFocus
                 value={passphraseInput}
                 onChange={(e) => setPassphraseInput(e.target.value)}
-                placeholder="Contraseña (opcional: vacío = Clave Maestra Sync)"
+                placeholder="Passphrase de respaldo de la cuenta"
                 className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2.5 text-xs dark:border-slate-600 dark:bg-slate-900"
               />
               <div className="flex items-center justify-between">
                 <button
                   type="button"
-                  onClick={() => setPassphraseInput(DEFAULT_SYNC_PASSPHRASE)}
+                  onClick={() => {
+                    if (passphraseInput.trim()) {
+                      setAccountBackupPassphrase(passphraseInput.trim());
+                    } else {
+                      const saved = getAccountBackupPassphrase();
+                      if (saved) setPassphraseInput(saved);
+                    }
+                  }}
                   className="text-[10px] font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
                 >
-                  Usar Clave Maestra Android
+                  {passphraseInput.trim() ? 'Recordar en este equipo' : 'Usar passphrase guardada'}
                 </button>
                 {passphraseInput && (
                   <button
@@ -1557,13 +1564,13 @@ service cloud.firestore {
       allow read, write: if false;
     }
     match /users/{userId}/encrypted_backups/{backupId} {
-      allow read, write: if request.auth != null && (request.auth.uid == userId || request.auth.token.email == 'ryd858501@gmail.com');
+      allow read, write: if request.auth != null && (request.auth.uid == userId || exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
     match /users/{userId}/private/{docId} {
-      allow read, write: if request.auth != null && (request.auth.uid == userId || request.auth.token.email == 'ryd858501@gmail.com');
+      allow read, write: if request.auth != null && (request.auth.uid == userId || exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
     match /workspaces/{userId}/{allPaths=**} {
-      allow read, write: if request.auth != null && (request.auth.uid == userId || request.auth.token.email == 'ryd858501@gmail.com');
+      allow read, write: if request.auth != null && (request.auth.uid == userId || exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
   }
 }`}
@@ -1584,13 +1591,13 @@ service cloud.firestore {
       allow read, write: if false;
     }
     match /users/{userId}/encrypted_backups/{backupId} {
-      allow read, write: if request.auth != null && (request.auth.uid == userId || request.auth.token.email == 'ryd858501@gmail.com');
+      allow read, write: if request.auth != null && (request.auth.uid == userId || exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
     match /users/{userId}/private/{docId} {
-      allow read, write: if request.auth != null && (request.auth.uid == userId || request.auth.token.email == 'ryd858501@gmail.com');
+      allow read, write: if request.auth != null && (request.auth.uid == userId || exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
     match /workspaces/{userId}/{allPaths=**} {
-      allow read, write: if request.auth != null && (request.auth.uid == userId || request.auth.token.email == 'ryd858501@gmail.com');
+      allow read, write: if request.auth != null && (request.auth.uid == userId || exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
   }
 }`;

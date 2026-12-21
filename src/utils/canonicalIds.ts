@@ -76,9 +76,18 @@ export async function productDocId(code: string, name: string): Promise<string> 
   return safeFirestoreId('p', cleanCode || name.trim().toLowerCase());
 }
 
-export function saleDocId(timestampMs: number, totalUsd: number): string {
+export function saleDocId(
+  timestampMs: number,
+  totalUsd: number,
+  deviceId?: string,
+  seq?: number
+): string {
   const cents = Math.abs(Math.round((Number.isFinite(totalUsd) ? totalUsd : 0) * 100));
-  return `sale_${Math.floor(timestampMs)}_${cents}`.slice(0, 128);
+  const cleanDevice = deviceId
+    ? `_${slugifyCanonical(deviceId, 20)}`
+    : '';
+  const cleanSeq = typeof seq === 'number' && Number.isFinite(seq) ? `_${Math.max(0, Math.floor(seq))}` : '';
+  return `sale_${Math.floor(timestampMs)}_${cents}${cleanDevice}${cleanSeq}`.slice(0, 128);
 }
 
 export async function customerDocId(documentId: string, name: string): Promise<string> {

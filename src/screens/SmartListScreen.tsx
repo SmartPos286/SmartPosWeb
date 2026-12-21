@@ -438,6 +438,19 @@ export const SmartListScreen: React.FC = () => {
         </div>
       </div>
 
+      {/* Read-only / Production Protection Banner */}
+      {!cfg.writesAllowed && (
+        <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-800 dark:text-rose-200">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <p className="font-bold">Publicación bloqueada (protección de producción)</p>
+              <p className="mt-1">{cfg.writeBlockReason}</p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Config Missing Warning */}
       {!cfg.configured && (
         <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-800 dark:text-amber-200">
@@ -446,9 +459,9 @@ export const SmartListScreen: React.FC = () => {
             <div>
               <p className="font-bold">Falta configurar la clave pública anon de Supabase</p>
               <p className="mt-1">
-                Agrega <code className="font-mono">VITE_SUPABASE_URL</code> (por defecto{' '}
-                <code className="font-mono">{cfg.url}</code>) y <code className="font-mono">VITE_SUPABASE_KEY</code>{' '}
-                (clave pública <em>anon</em>, nunca service_role) en Secrets / <code className="font-mono">.env</code>.
+                Agrega <code className="font-mono">VITE_SUPABASE_URL</code> (proyecto de pruebas en dev) y{' '}
+                <code className="font-mono">VITE_SUPABASE_KEY</code> (clave pública <em>anon</em>, nunca service_role) en Secrets /{' '}
+                <code className="font-mono">.env</code>.
               </p>
             </div>
           </div>
@@ -467,8 +480,10 @@ export const SmartListScreen: React.FC = () => {
           <div className="flex gap-2">
             <button
               type="button"
+              disabled={!cfg.writesAllowed || isSyncing}
+              title={cfg.writeBlockReason || undefined}
               onClick={() => void executeSync(true)}
-              className="rounded-xl bg-amber-600 px-3 py-1.5 font-bold text-white hover:bg-amber-700"
+              className="rounded-xl bg-amber-600 px-3 py-1.5 font-bold text-white hover:bg-amber-700 disabled:opacity-50"
             >
               Reintentar
             </button>
@@ -581,8 +596,9 @@ export const SmartListScreen: React.FC = () => {
               <div className="flex justify-end">
                 <button
                   type="submit"
-                  disabled={isLoading}
-                  className="rounded-xl bg-indigo-600 px-4 py-2 font-bold text-white hover:bg-indigo-700"
+                  disabled={isLoading || !cfg.writesAllowed}
+                  title={cfg.writeBlockReason || undefined}
+                  className="rounded-xl bg-indigo-600 px-4 py-2 font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
                 >
                   Guardar Negocio
                 </button>
@@ -639,12 +655,13 @@ export const SmartListScreen: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  disabled={isSyncing || !negocio || totalChanges === 0}
+                  disabled={isSyncing || !negocio || totalChanges === 0 || !cfg.writesAllowed}
+                  title={cfg.writeBlockReason || undefined}
                   onClick={() => void executeSync(false)}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-extrabold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   {isSyncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-                  Sincronizar Catálogo
+                  {cfg.writesAllowed ? 'Sincronizar Catálogo' : 'Publicación bloqueada'}
                 </button>
               </div>
             </div>
@@ -737,12 +754,20 @@ export const SmartListScreen: React.FC = () => {
                           <CheckCircle2 className="h-4 w-4 text-emerald-500" />
                         </span>
                       )}
-                      <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 text-[11px] font-bold hover:bg-slate-100 dark:border-slate-600 dark:hover:bg-slate-700">
+                      <label
+                        title={cfg.writeBlockReason || undefined}
+                        className={`inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 text-[11px] font-bold dark:border-slate-600 ${
+                          cfg.writesAllowed
+                            ? 'cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700'
+                            : 'cursor-not-allowed opacity-50'
+                        }`}
+                      >
                         <ImagePlus className="h-3.5 w-3.5" />
                         {hasQueuedPhoto ? 'Foto lista' : 'Foto'}
                         <input
                           type="file"
                           accept="image/*"
+                          disabled={!cfg.writesAllowed}
                           className="hidden"
                           onChange={(e) => {
                             const f = e.target.files?.[0];
@@ -787,8 +812,9 @@ export const SmartListScreen: React.FC = () => {
               </button>
               <button
                 type="button"
+                disabled={!cfg.writesAllowed || isSyncing}
                 onClick={() => void executeSync(true)}
-                className="rounded-xl bg-rose-600 px-4 py-2 font-extrabold text-white hover:bg-rose-700"
+                className="rounded-xl bg-rose-600 px-4 py-2 font-extrabold text-white hover:bg-rose-700 disabled:opacity-50"
               >
                 Confirmar y Sincronizar
               </button>

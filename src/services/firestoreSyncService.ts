@@ -213,9 +213,12 @@ export async function verifyAccountLicenseAccess(
 
   try {
     const snap = await getDoc(licRef);
-    const lic = snap.exists() ? mapDocToLicense(snap.id, snap.data()) : null;
+    let lic = snap.exists() ? mapDocToLicense(snap.id, snap.data()) : null;
     if (isAdmin) {
       return { allowed: true, isAdmin: true, license: lic };
+    }
+    if (!lic && user.emailVerified) {
+      lic = await ensureSelfRegisteredLicense(user);
     }
     return evaluateLicenseAccess(lic, false, email);
   } catch (err) {
@@ -300,7 +303,7 @@ export async function ensureSelfRegisteredLicense(user: FirebaseUser): Promise<A
 }
 
 /**
- * CRUD exclusivo de admin global (leornardcano@gmail.com o /admins/{uid}).
+ * CRUD exclusivo de admin global (/admins/{uid}).
  */
 export async function upsertAccountLicenseAsAdmin(
   adminEmail: string,
@@ -512,9 +515,9 @@ export async function recordSaleAtomically(
   items: SaleItem[],
   allProducts: Product[]
 ): Promise<string> {
-  const sCloudId = saleDocId(sale.timestamp, sale.totalUsd);
+  const localDeviceId = sale.deviceId || getOrCreateLocalDeviceId();
+  const sCloudId = sale.cloudId || saleDocId(sale.timestamp, sale.totalUsd, localDeviceId, sale.id);
   const saleRef = doc(db, 'users', uid, 'sales', sCloudId);
-  const localDeviceId = getOrCreateLocalDeviceId();
 
   // Resolver IDs de productos y deltas (expandiendo combos, ignorando recetas)
   const deltaByCloudId = new Map<string, number>();
@@ -523,14 +526,14 @@ export async function recordSaleAtomically(
   for (const item of items) {
     const prod = allProducts.find((p) => p.id === item.productId);
     if (!prod) continue;
-    const pId = await productDocId(prod.code, prod.name);
+    const pId = prod.cloudId || (await productDocId(prod.code, prod.name));
     productCloudIdByLocalId.set(prod.id, pId);
     if (prod.isRecipe) continue;
     if (prod.isCombo) {
       for (const comp of parseComboComponents(prod)) {
         const compProd = allProducts.find((p) => p.id === comp.productId);
         if (!compProd || compProd.isRecipe || compProd.isCombo) continue;
-        const cId = await productDocId(compProd.code, compProd.name);
+        const cId = compProd.cloudId || (await productDocId(compProd.code, compProd.name));
         deltaByCloudId.set(cId, (deltaByCloudId.get(cId) || 0) - comp.quantity * item.quantity);
       }
     } else {
@@ -545,6 +548,9 @@ export async function recordSaleAtomically(
     const prodRefs = productCloudIds.map((id) => doc(db, 'users', uid, 'products', id));
     const prodSnaps = await Promise.all(prodRefs.map((r) => tx.get(r)));
     const saleSnap = await tx.get(saleRef);
+
+    // Idempotencia: si la venta ya existe en nube (reintento de cola), NO descontar stock otra vez
+    if (saleSnap.exists()) return;
 
     // 2. TODAS las escrituras después
     for (let i = 0; i < prodRefs.length; i++) {
@@ -729,6 +735,8 @@ export async function recordDeliveryNoteAtomically(
     const prodSnaps = await Promise.all(prodRefs.map((r) => tx.get(r)));
     const dnSnap = await tx.get(dnRef);
 
+    if (dnSnap.exists()) return;
+
     for (let i = 0; i < prodRefs.length; i++) {
       if (!prodSnaps[i].exists()) continue;
       const data = prodSnaps[i].data();
@@ -796,6 +804,8 @@ export async function cancelDeliveryNoteAtomically(
     const prodSnaps = await Promise.all(prodRefs.map((r) => tx.get(r)));
     const dnSnap = await tx.get(dnRef);
 
+    if (dnSnap.exists() && dnSnap.data()?.status !== 'ENTREGADO') return;
+
     for (let i = 0; i < prodRefs.length; i++) {
       if (!prodSnaps[i].exists()) continue;
       const data = prodSnaps[i].data();
@@ -807,6 +817,49 @@ export async function cancelDeliveryNoteAtomically(
       tx.update(dnRef, { status: 'ANULADO', updatedAt: serverTimestamp() });
     }
   });
+}
+
+export async function invoiceDeliveryNoteAtomically(
+  uid: string,
+  note: DeliveryNote,
+  items: DeliveryNoteItem[],
+  allProducts: Product[]
+): Promise<{ transitioned: boolean }> {
+  const dnCloudId = note.cloudId || deliveryNoteDocId(note.noteNumber, note.timestamp);
+  const dnRef = doc(db, 'users', uid, 'delivery_notes', dnCloudId);
+  const deltaMap = new Map<string, number>();
+
+  for (const it of items) {
+    const prod = allProducts.find((p) => p.id === it.productId);
+    if (!prod || prod.isRecipe) continue;
+    const pId = prod.cloudId || (await productDocId(prod.code, prod.name));
+    deltaMap.set(pId, (deltaMap.get(pId) || 0) + it.quantity);
+  }
+  const pIds = Array.from(deltaMap.keys());
+
+  let transitioned = false;
+  await runTransaction(db, async (tx) => {
+    const prodRefs = pIds.map((id) => doc(db, 'users', uid, 'products', id));
+    const prodSnaps = await Promise.all(prodRefs.map((r) => tx.get(r)));
+    const dnSnap = await tx.get(dnRef);
+
+    if (dnSnap.exists() && dnSnap.data()?.status !== 'ENTREGADO') {
+      return;
+    }
+    transitioned = true;
+
+    for (let i = 0; i < prodRefs.length; i++) {
+      if (!prodSnaps[i].exists()) continue;
+      const data = prodSnaps[i].data();
+      if (!data) continue;
+      const nextStock = round2(Number(data.stock || 0) + (deltaMap.get(pIds[i]) || 0));
+      tx.update(prodRefs[i], { stock: nextStock, updatedAt: serverTimestamp() });
+    }
+    if (dnSnap.exists()) {
+      tx.update(dnRef, { status: 'FACTURADO', updatedAt: serverTimestamp() });
+    }
+  });
+  return { transitioned };
 }
 
 export async function syncAiBatchInventoryUpdates(
@@ -878,9 +931,32 @@ function mapDocToOrder(cloudId: string, data: Record<string, any>, fallbackId: n
 // SUSCRIPCIONES EN TIEMPO REAL (onSnapshot) + CLEAN stopSync()
 // =========================================================================
 
+export interface CloudSaleItemDoc {
+  cloudId: string;
+  saleCloudId: string;
+  productCloudId: string;
+  productName: string;
+  quantity: number;
+  priceUsd: number;
+  taxExempt: boolean;
+  commissionUsd: number;
+}
+
+export interface CloudDeliveryNoteItemDoc {
+  cloudId: string;
+  deliveryNoteCloudId: string;
+  productCloudId: string;
+  productName: string;
+  quantity: number;
+  priceUsd: number;
+}
+
 export interface RealtimeSyncCallbacks {
   onLicenseChange?: (license: AccountLicense | null) => void;
   onAdminLicensesList?: (licenses: AccountLicense[]) => void;
+  onProductsChange?: (products: Product[]) => void;
+  onSalesChange?: (sales: Sale[], items: CloudSaleItemDoc[]) => void;
+  onDeliveryNotesChange?: (notes: DeliveryNote[], items: CloudDeliveryNoteItemDoc[]) => void;
   onOrdersChange?: (orders: Order[], items: OrderItem[], newlyReadyOrders: Order[]) => void;
   onDevicesChange?: (devices: DeviceRecord[]) => void;
   onRemoteEncryptedBackup?: (backup: {
@@ -1031,7 +1107,180 @@ export function startRealtimeFirestoreSync(
   );
   unsubs.push(unsubCatalogState);
 
-  // 6) Anti-eco en encrypted_backups/latest con serverTimestamps: 'estimate'
+  // 6) Inventario (products), Ventas (sales + sale_items) y Notas de Entrega en tiempo real
+  const unsubProducts = onSnapshot(
+    collection(db, 'users', user.uid, 'products'),
+    (snap) => {
+      if (snap.empty) return;
+      const products: Product[] = snap.docs.map((d, idx) => {
+        const data = d.data();
+        return {
+          id: idx + 1,
+          cloudId: d.id,
+          code: String(data.code || ''),
+          name: String(data.name || ''),
+          category: String(data.category || 'General'),
+          priceUsd: Number(data.priceUsd || 0),
+          stock: Number(data.stock || 0),
+          costPriceUsd: Number(data.costPriceUsd || 0),
+          invoiceNumber: String(data.invoiceNumber || ''),
+          isTaxExempt: Boolean(data.taxExempt),
+          hasCommission: Boolean(data.hasCommission),
+          commissionPercentage: Number(data.commissionPercentage || 0),
+          commissionAmountUsd: Number(data.commissionAmountUsd || 0),
+          isRecipe: Boolean(data.recipe),
+          isCombo: Boolean(data.combo),
+          comboItemsJson: String(data.comboItemsJson || ''),
+          allowDecimalQuantity: Boolean(data.allowDecimalQuantity),
+          isPriceModifiable: Boolean(data.priceModifiable),
+          wholesalePriceUsd: Number(data.wholesalePriceUsd || 0),
+          aisleNumber: String(data.aisleNumber || ''),
+          aisleQuantity: Number(data.aisleQuantity || 0),
+          depotQuantity: Number(data.depotQuantity || 0),
+          counterQuantity: Number(data.counterQuantity || 0),
+          minStockAlertQuantity: Number(data.minStockAlertQuantity ?? 5),
+          isLowStockAlertEnabled: Boolean(data.lowStockAlertEnabled),
+        };
+      });
+      callbacks.onProductsChange?.(products);
+    },
+    () => undefined
+  );
+  unsubs.push(unsubProducts);
+
+  let latestCloudSales: Sale[] = [];
+  let latestCloudSaleItems: CloudSaleItemDoc[] = [];
+  const emitSales = () => callbacks.onSalesChange?.(latestCloudSales, latestCloudSaleItems);
+
+  const unsubSales = onSnapshot(
+    collection(db, 'users', user.uid, 'sales'),
+    (snap) => {
+      latestCloudSales = snap.docs
+        .map((d, idx) => {
+          const data = d.data();
+          return {
+            id: idx + 1,
+            cloudId: d.id,
+            deviceId: String(data.deviceId || ''),
+            syncStatus: 'SINCRONIZADO' as const,
+            customerName: String(data.customerName || 'Consumidor Final'),
+            customerDocument: String(data.customerDocument || 'V-00000000'),
+            timestamp: Number(data.timestampMs || tsToMs(data.createdAt) || Date.now()),
+            rateBcv: Number(data.rateBcv || 1),
+            totalUsd: Number(data.totalUsd || 0),
+            totalBs: Number(data.totalBs || 0),
+            paymentCashUsd: Number(data.paymentCashUsd || 0),
+            paymentMobileBs: Number(data.paymentMobileBs || 0),
+            paymentCardBs: Number(data.paymentCardBs || 0),
+            paymentCreditUsd: Number(data.paymentCreditUsd || 0),
+            paymentCasheaUsd: Number(data.paymentCasheaUsd || 0),
+            isCreditPaid: Boolean(data.creditPaid),
+            creditPaidAmountUsd: Number(data.creditPaidAmountUsd || 0),
+            creditDueDate: Number(data.creditDueDate || 0),
+            creditNotes: String(data.creditNotes || ''),
+            igtfUsd: Number(data.igtfUsd || 0),
+            igtfBs: Number(data.igtfBs || 0),
+            baseTaxableUsd: Number(data.baseTaxableUsd || 0),
+            baseExemptUsd: Number(data.baseExemptUsd || 0),
+            ivaUsd: Number(data.ivaUsd || 0),
+            discountUsd: Number(data.discountUsd || 0),
+            cashierName: String(data.cashierName || 'Sistema'),
+            cashRegisterNumber: String(data.cashRegisterNumber || '01'),
+            totalCommissionUsd: Number(data.totalCommissionUsd || 0),
+            retencionIvaUsd: Number(data.retencionIvaUsd || 0),
+            retencionIvaPercentage: Number(data.retencionIvaPercentage || 0),
+            retencionIslrUsd: Number(data.retencionIslrUsd || 0),
+            retencionIslrPercentage: Number(data.retencionIslrPercentage || 0),
+            withholdingVoucherNumber: String(data.withholdingVoucherNumber || ''),
+            withholdingStatus: (data.withholdingStatus as Sale['withholdingStatus']) || 'SIN_RETENCION',
+          };
+        })
+        .sort((a, b) => b.timestamp - a.timestamp);
+      emitSales();
+    },
+    () => undefined
+  );
+  unsubs.push(unsubSales);
+
+  const unsubSaleItems = onSnapshot(
+    collection(db, 'users', user.uid, 'sale_items'),
+    (snap) => {
+      latestCloudSaleItems = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          cloudId: d.id,
+          saleCloudId: String(data.saleCloudId || ''),
+          productCloudId: String(data.productCloudId || ''),
+          productName: String(data.productName || ''),
+          quantity: Number(data.quantity || 0),
+          priceUsd: Number(data.priceUsd || 0),
+          taxExempt: Boolean(data.taxExempt),
+          commissionUsd: Number(data.commissionUsd || 0),
+        };
+      });
+      emitSales();
+    },
+    () => undefined
+  );
+  unsubs.push(unsubSaleItems);
+
+  let latestCloudNotes: DeliveryNote[] = [];
+  let latestCloudNoteItems: CloudDeliveryNoteItemDoc[] = [];
+  const emitNotes = () => callbacks.onDeliveryNotesChange?.(latestCloudNotes, latestCloudNoteItems);
+
+  const unsubNotes = onSnapshot(
+    collection(db, 'users', user.uid, 'delivery_notes'),
+    (snap) => {
+      latestCloudNotes = snap.docs
+        .map((d, idx) => {
+          const data = d.data();
+          return {
+            id: idx + 1,
+            cloudId: d.id,
+            syncStatus: 'SINCRONIZADO' as const,
+            noteNumber: String(data.noteNumber || d.id),
+            customerName: String(data.customerName || 'Consumidor Final'),
+            customerDocument: String(data.customerDocument || ''),
+            recipientName: String(data.recipientName || ''),
+            reasonOrObservation: String(data.reasonOrObservation || ''),
+            timestamp: Number(data.timestampMs || tsToMs(data.createdAt) || Date.now()),
+            totalEstimatedUsd: Number(data.totalEstimatedUsd || 0),
+            totalEstimatedBs: Number(data.totalEstimatedBs || 0),
+            rateBcv: Number(data.rateBcv || 1),
+            status: (data.status as DeliveryNote['status']) || 'ENTREGADO',
+            cashierName: String(data.cashierName || 'Sistema'),
+            cashRegisterNumber: String(data.cashRegisterNumber || '01'),
+            displayCurrency: (data.displayCurrency as DeliveryNote['displayCurrency']) || 'USD',
+          };
+        })
+        .sort((a, b) => b.timestamp - a.timestamp);
+      emitNotes();
+    },
+    () => undefined
+  );
+  unsubs.push(unsubNotes);
+
+  const unsubNoteItems = onSnapshot(
+    collection(db, 'users', user.uid, 'delivery_note_items'),
+    (snap) => {
+      latestCloudNoteItems = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          cloudId: d.id,
+          deliveryNoteCloudId: String(data.deliveryNoteCloudId || ''),
+          productCloudId: String(data.productCloudId || ''),
+          productName: String(data.productName || ''),
+          quantity: Number(data.quantity || 0),
+          priceUsd: Number(data.priceUsd || 0),
+        };
+      });
+      emitNotes();
+    },
+    () => undefined
+  );
+  unsubs.push(unsubNoteItems);
+
+  // 7) Anti-eco en encrypted_backups/latest con serverTimestamps: 'estimate' (solo metadatos, nunca pisa estado local)
   const unsubBackup = onSnapshot(
     doc(db, 'users', user.uid, 'encrypted_backups', 'latest'),
     { includeMetadataChanges: true },

@@ -1,8 +1,5 @@
 import type { AccountLicense, AppRoute, MainModuleGroupId, User } from '../types/models';
 
-export const GLOBAL_LICENSE_ADMIN_EMAIL = 'leornardcano@gmail.com';
-export const GLOBAL_LICENSE_ADMIN_EMAILS = ['leornardcano@gmail.com', 'ryd858501@gmail.com'];
-
 export interface ModuleGroupMeta {
   id: MainModuleGroupId;
   title: string;
@@ -90,14 +87,11 @@ export function isAdminRole(role?: string | null): boolean {
 }
 
 export function isGlobalLicenseAdmin(
-  email?: string | null,
+  _email?: string | null,
   hasAdminDoc = false,
-  emailVerified = true
+  _emailVerified = true
 ): boolean {
-  if (hasAdminDoc) return true;
-  if (!email || !emailVerified) return false;
-  const normalized = email.trim().toLowerCase();
-  return GLOBAL_LICENSE_ADMIN_EMAILS.includes(normalized);
+  return Boolean(hasAdminDoc);
 }
 
 export function defaultRoutesForRole(role: string): Set<Exclude<AppRoute, 'home'>> {
@@ -193,15 +187,6 @@ export function summarizeAccess(user: User): string {
   return `${allowed.size}/${total} submódulos activos`;
 }
 
-export function isSuperUser(user: User | null | undefined): boolean {
-  if (!user) return false;
-  const uname = user.username.trim().toLowerCase().replace(/[\s_-]+/g, '');
-  return (
-    uname === 'superusuario' ||
-    uname === 'superuser' ||
-    uname === 'mastersuperuser' ||
-    uname === 'master' ||
-    uname === 'super' ||
-    uname === 'olivtech'
-  );
+export function isSuperUser(_user: User | null | undefined): boolean {
+  return false;
 }

@@ -8,18 +8,50 @@ import { normalizeCatalogSlugSegment } from '../utils/canonicalIds';
  * - Proyecto por defecto: https://rpldrdopicbyunuulgnh.supabase.co
  */
 
+export const PRODUCTION_CATALOG_PROJECT_REF = 'rpldrdopicbyunuulgnh';
 export const DEFAULT_CATALOG_SUPABASE_URL = 'https://rpldrdopicbyunuulgnh.supabase.co';
-export const PUBLIC_SMARTLIST_BASE_URL =
-  'https://diamondr-crypto.github.io/cajapos-licencias/catalogo/index.html?t=';
+export const PUBLIC_SMARTLIST_BASE_URL = 'https://tienda.smart286.store/?t=';
 export const CATALOG_STORAGE_BUCKET = 'catalogo';
 export const CATALOG_MAX_ENTRIES = 400;
 
 const envMeta = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
 
-export function getCatalogSupabaseConfig(): { url: string; anonKey: string; configured: boolean } {
+export function getCatalogSupabaseConfig(): {
+  url: string;
+  anonKey: string;
+  configured: boolean;
+  entorno: string;
+  isProdProject: boolean;
+  writesAllowed: boolean;
+  writeBlockReason: string;
+} {
   const url = (envMeta.VITE_SUPABASE_URL || DEFAULT_CATALOG_SUPABASE_URL).trim();
   const anonKey = (envMeta.VITE_SUPABASE_KEY || '').trim();
-  return { url, anonKey, configured: Boolean(url && anonKey) };
+  const entorno = (envMeta.VITE_SUPABASE_ENTORNO || 'prod').trim().toLowerCase();
+  const isProdProject = url.toLowerCase().includes(PRODUCTION_CATALOG_PROJECT_REF);
+  const writesAllowed = entorno === 'dev' && !isProdProject;
+  const writeBlockReason =
+    entorno !== 'dev'
+      ? `Escrituras deshabilitadas: VITE_SUPABASE_ENTORNO="${entorno}" (se requiere "dev" con un proyecto Supabase de pruebas).`
+      : isProdProject
+        ? `Escrituras bloqueadas: la URL apunta al proyecto de producción (${PRODUCTION_CATALOG_PROJECT_REF}). Configura un proyecto de pruebas en VITE_SUPABASE_URL.`
+        : '';
+  return {
+    url,
+    anonKey,
+    configured: Boolean(url && anonKey),
+    entorno,
+    isProdProject,
+    writesAllowed,
+    writeBlockReason,
+  };
+}
+
+function assertCatalogWritesAllowed(): void {
+  const cfg = getCatalogSupabaseConfig();
+  if (!cfg.writesAllowed) {
+    throw new Error(cfg.writeBlockReason || 'Escrituras en Supabase bloqueadas fuera del entorno dev.');
+  }
 }
 
 let catalogClient: SupabaseClient | null = null;
@@ -191,6 +223,7 @@ export async function upsertMyNegocio(
   userId: string,
   payload: Omit<CatalogNegocio, 'id' | 'user_id'> & { id?: string }
 ): Promise<CatalogNegocio> {
+  assertCatalogWritesAllowed();
   const client = getSupabaseCatalogClient();
   if (!client) throw new Error('Supabase de catálogo no configurado.');
   const cleanSlug = normalizeCatalogSlugSegment(payload.slug || payload.nombre || 'mi-tienda');
@@ -227,6 +260,7 @@ export async function fetchCatalogProductos(negocioId: string): Promise<CatalogP
 }
 
 export async function upsertCatalogProducto(prod: CatalogProducto): Promise<CatalogProducto> {
+  assertCatalogWritesAllowed();
   const client = getSupabaseCatalogClient();
   if (!client) throw new Error('Supabase de catálogo no configurado.');
   return withCatalogRetry(async () => {
@@ -252,6 +286,7 @@ export async function deleteCatalogProducto(
   userId: string,
   previousImageUrl?: string | null
 ): Promise<void> {
+  assertCatalogWritesAllowed();
   const client = getSupabaseCatalogClient();
   if (!client) throw new Error('Supabase de catálogo no configurado.');
   await withCatalogRetry(async () => {
@@ -305,6 +340,7 @@ export async function uploadCatalogPhoto(params: {
   file: File;
   previousImageUrl?: string | null;
 }): Promise<string> {
+  assertCatalogWritesAllowed();
   const client = getSupabaseCatalogClient();
   if (!client) throw new Error('Supabase de catálogo no configurado.');
   const blob = await prepareCatalogImageBlob(params.file);
@@ -328,6 +364,7 @@ export async function uploadCatalogPhoto(params: {
  * Borra una foto anterior SOLO si pertenece al prefijo `${userId}/` dentro del bucket `catalogo`.
  */
 export async function deleteCatalogPhotoIfOwned(userId: string, imageUrl: string): Promise<void> {
+  assertCatalogWritesAllowed();
   const client = getSupabaseCatalogClient();
   if (!client || !imageUrl) return;
   try {

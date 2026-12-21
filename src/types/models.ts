@@ -71,6 +71,7 @@ export interface Product {
   counterQuantity: number;
   minStockAlertQuantity: number;
   isLowStockAlertEnabled: boolean;
+  cloudId?: string;
 }
 
 export interface CartItem {
@@ -115,6 +116,9 @@ export interface Sale {
   returnedAt?: number;
   returnedBy?: string;
   returnReason?: string;
+  cloudId?: string;
+  deviceId?: string;
+  syncStatus?: 'SINCRONIZADO' | 'PENDIENTE_DE_NUBE';
 }
 
 export interface SaleItem {
@@ -188,6 +192,8 @@ export interface DeliveryNote {
   cashierName: string;
   cashRegisterNumber: string;
   displayCurrency: 'USD' | 'BS';
+  cloudId?: string;
+  syncStatus?: 'SINCRONIZADO' | 'PENDIENTE_DE_NUBE';
 }
 
 export interface DeliveryNoteItem {

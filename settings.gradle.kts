@@ -1,1 +1,0 @@
-rootProject.name = "SmartPOS286"

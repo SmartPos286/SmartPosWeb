@@ -9,7 +9,6 @@ import {
   resolveAllowedRoutes,
   subModulesForGroup,
   summarizeAccess,
-  isSuperUser,
 } from '../utils/permissions';
 import { exportModuleTablePdf } from '../utils/pdfExport';
 
@@ -25,9 +24,7 @@ export const UsersScreen: React.FC = () => {
     selectedRoutes: Set<Exclude<AppRoute, 'home'>>;
   } | null>(null);
 
-  const visibleUsers = state.users.filter(
-    (u) => !isSuperUser(u) && (u.username !== 'Olivtech' || currentUser?.username === 'Olivtech')
-  );
+  const visibleUsers = state.users;
 
   const openNew = () => {
     setEditing({
@@ -147,7 +144,7 @@ export const UsersScreen: React.FC = () => {
                 >
                   <Edit className="h-4 w-4" />
                 </button>
-                {u.username !== 'Olivtech' && currentUser?.id !== u.id && (
+                {currentUser?.id !== u.id && (
                   <button
                     type="button"
                     onClick={() => {
