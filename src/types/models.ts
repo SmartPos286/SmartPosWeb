@@ -121,6 +121,8 @@ export interface Sale {
   syncStatus?: 'SINCRONIZADO' | 'PENDIENTE_DE_NUBE';
   /** Número de documento fiscal asignado por el contador de la cuenta. */
   fiscalDocNumber?: string;
+  fiscalControlNumber?: string;
+  fiscalConsultUrl?: string;
   fiscalStatus?: 'PENDIENTE' | 'EMITIDA' | 'FALLIDA';
 }
 

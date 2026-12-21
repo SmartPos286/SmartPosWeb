@@ -39,6 +39,12 @@ function qty(v: number): string {
 }
 
 /** Número de documento fiscal de la venta. La web no lo asigna hoy: solo existe si la venta lo trae. */
+/** Número de control que devolvió la imprenta para esa venta. */
+export function saleFiscalControlNumber(sale: Sale): string {
+  const raw = (sale as unknown as { fiscalControlNumber?: string }).fiscalControlNumber;
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
 export function saleFiscalDocNumber(sale: Sale): string {
   const raw = (sale as unknown as { fiscalDocNumber?: string }).fiscalDocNumber;
   return typeof raw === 'string' ? raw.trim() : '';
@@ -394,8 +400,9 @@ async function renderSale(
   contact: { phone?: string; address?: string; email?: string }
 ): Promise<number> {
   const rate = sale.rateBcv > 0.001 ? sale.rateBcv : 1;
+  const fiscalControl = saleFiscalControlNumber(sale);
   const fiscalDoc = saleFiscalDocNumber(sale);
-  const fiscal = fiscalDoc.length > 0;
+  const fiscal = fiscalControl.length > 0 || fiscalDoc.length > 0;
 
   let y = await drawHeader(
     ctx,
@@ -403,7 +410,7 @@ async function renderSale(
     {
       title: 'FACTURA',
       docNumber: pad8(sale.id),
-      controlNumber: fiscal ? (fiscalDoc.includes('-') ? fiscalDoc : `00-${fiscalDoc}`) : 'No Fiscal',
+      controlNumber: fiscalControl || (fiscalDoc ? (fiscalDoc.includes('-') ? fiscalDoc : `00-${fiscalDoc}`) : 'No Fiscal'),
       controlIsFiscal: fiscal,
       issueTimestamp: sale.timestamp,
       dueTimestamp: sale.creditDueDate > 0 ? sale.creditDueDate : sale.timestamp,

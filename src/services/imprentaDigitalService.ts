@@ -21,6 +21,8 @@ export interface ImprentaAuthResult {
 export interface ImprentaEmisionResult {
   ok: boolean;
   numeroDocumento?: string;
+  numeroControl?: string;
+  urlConsulta?: string;
   raw?: unknown;
   error?: string;
   kind?: ImprentaErrorKind;
@@ -47,19 +49,45 @@ export function leerNumeroDeRespuesta(resp: unknown): string {
   return '';
 }
 
+/** Número de control que asigna la imprenta, en la respuesta de emisión. */
+export function leerNumeroControlDeRespuesta(resp: unknown): string {
+  if (!resp || typeof resp !== 'object') return '';
+  const r = resp as Record<string, unknown>;
+  const nested = (r.resultado as Record<string, unknown> | undefined)?.numeroControl;
+  const candidates = [nested, r.NumeroControl, r.numeroControl];
+  for (const candidate of candidates) {
+    if (candidate !== undefined && candidate !== null && String(candidate).trim().length > 0) {
+      return String(candidate).trim();
+    }
+  }
+  return '';
+}
+
+function leerUrlConsulta(resp: unknown): string {
+  if (!resp || typeof resp !== 'object') return '';
+  const r = resp as Record<string, unknown>;
+  const nested = (r.resultado as Record<string, unknown> | undefined)?.urlConsulta;
+  return typeof nested === 'string' ? nested.trim() : '';
+}
+
 function money(value: number, decimals = 2): string {
   const n = Number.isFinite(value) ? value : 0;
   return n.toFixed(decimals);
 }
 
+/** El API exige dd/MM/yyyy (rechaza yyyy-MM-dd con el código 0103). */
 function fechaEmision(ts: number): string {
   const d = new Date(ts);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
 }
 
+/** El API exige 12 horas "hh:mm:ss am/pm" en minúscula (rechaza 24 h con el código 0104). */
 function horaEmision(ts: number): string {
   const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+  const hours = d.getHours();
+  const suffix = hours >= 12 ? 'pm' : 'am';
+  const h12 = hours % 12 || 12;
+  return `${String(h12).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')} ${suffix}`;
 }
 
 async function callImprentaProxy(
@@ -152,23 +180,23 @@ export function buildDocumentoElectronico(params: {
     const valorIva = isExempt ? 0 : baseNeta * 0.16;
     const totalItem = baseNeta + valorIva;
     return {
-      NumeroLinea: String(idx + 1),
-      CodigoCIIU: '0000',
-      CodigoPLU: `PLU${item.productId}`,
-      IndicadorBienoServicio: '1',
-      Descripcion: item.productName.slice(0, 200),
-      Cantidad: String(item.quantity),
-      UnidadMedida: 'UNT',
-      PrecioUnitario: money(baseUnitaria, 4),
-      DescuentoMonto: money(descuentoLinea),
-      RecargoMonto: '0.00',
-      PrecioItem: money(baseLinea),
-      PrecioAntesDescuento: money(baseLinea),
-      CodigoImpuesto: isExempt ? 'E' : 'G',
-      TasaIVA: isExempt ? '0' : '16',
-      ValorIVA: money(valorIva),
-      ValorTotalItem: money(totalItem),
-      InfoAdicionalItem: [] as unknown[],
+      numeroLinea: String(idx + 1),
+      codigoCIIU: '0000',
+      codigoPLU: `PLU${item.productId}`,
+      indicadorBienoServicio: '1',
+      descripcion: item.productName.slice(0, 200),
+      cantidad: String(item.quantity),
+      unidadMedida: 'UNT',
+      precioUnitario: money(baseUnitaria, 4),
+      descuentoMonto: money(descuentoLinea),
+      recargoMonto: '0.00',
+      precioItem: money(baseLinea),
+      precioAntesDescuento: money(baseLinea),
+      codigoImpuesto: isExempt ? 'E' : 'G',
+      tasaIva: isExempt ? '0' : '16',
+      valorIva: money(valorIva),
+      valorTotalItem: money(totalItem),
+      infoAdicionalItem: [] as unknown[],
     };
   });
 
@@ -177,42 +205,42 @@ export function buildDocumentoElectronico(params: {
   const formasPago: Array<Record<string, string>> = [];
   if (sale.paymentCashUsd > 0.001) {
     formasPago.push({
-      Descripcion: 'Efectivo Divisa',
-      Fecha: fecha,
-      Forma: '01',
-      Monto: money(Math.max(0, sale.paymentCashUsd * rate - sale.igtfBs)),
-      Moneda: 'VES',
-      TipoCambio: money(rate, 4),
+      descripcion: 'Efectivo Divisa',
+      fecha,
+      forma: '01',
+      monto: money(Math.max(0, sale.paymentCashUsd * rate - sale.igtfBs)),
+      moneda: 'VES',
+      tipoCambio: money(rate, 4),
     });
   }
   if (sale.paymentMobileBs > 0.001) {
     formasPago.push({
-      Descripcion: 'Pago Movil',
-      Fecha: fecha,
-      Forma: '02',
-      Monto: money(sale.paymentMobileBs),
-      Moneda: 'VES',
-      TipoCambio: '0.0000',
+      descripcion: 'Pago Movil',
+      fecha,
+      forma: '02',
+      monto: money(sale.paymentMobileBs),
+      moneda: 'VES',
+      tipoCambio: '0.0000',
     });
   }
   if (sale.paymentCardBs > 0.001) {
     formasPago.push({
-      Descripcion: 'Tarjeta de Credito / Debito',
-      Fecha: fecha,
-      Forma: '03',
-      Monto: money(sale.paymentCardBs),
-      Moneda: 'VES',
-      TipoCambio: '0.0000',
+      descripcion: 'Tarjeta de Credito / Debito',
+      fecha,
+      forma: '03',
+      monto: money(sale.paymentCardBs),
+      moneda: 'VES',
+      tipoCambio: '0.0000',
     });
   }
   if (formasPago.length === 0) {
     formasPago.push({
-      Descripcion: 'Inmediato',
-      Fecha: fecha,
-      Forma: '01',
-      Monto: money(totalFiscalBs),
-      Moneda: 'VES',
-      TipoCambio: money(rate, 4),
+      descripcion: 'Inmediato',
+      fecha,
+      forma: '01',
+      monto: money(totalFiscalBs),
+      moneda: 'VES',
+      tipoCambio: money(rate, 4),
     });
   }
 
@@ -227,63 +255,63 @@ export function buildDocumentoElectronico(params: {
   const phone = (params.customerPhone || '').trim();
 
   return {
-    DocumentoElectronico: {
-      Encabezado: {
-        IdentificacionDocumento: {
-          TipoDocumento: '01',
-          TipoTransaccion: '01',
-          NumeroDocumento: numeroDocumento,
-          FechaEmision: fecha,
-          FechaVencimiento: fecha,
-          HoraEmision: hora,
-          TipoDePago: 'Inmediato',
-          Serie: '',
-          Sucursal: '0001',
-          TipoDeVenta: 'Interna',
-          Moneda: 'VES',
+    documentoElectronico: {
+      encabezado: {
+        identificacionDocumento: {
+          tipoDocumento: '01',
+          numeroDocumento,
+          tipoTransaccion: '01',
+          fechaEmision: fecha,
+          fechaVencimiento: fecha,
+          horaEmision: hora,
+          tipoDePago: 'Inmediato',
+          serie: '',
+          sucursal: '0001',
+          tipoDeVenta: 'Interna',
+          moneda: 'VES',
         },
-        Vendedor: {
-          Codigo: '001',
-          Nombre: sale.cashierName || 'Cajero',
-          NumCajero: sale.cashRegisterNumber || '01',
+        vendedor: {
+          codigo: '001',
+          nombre: sale.cashierName || 'Cajero',
+          numCajero: sale.cashRegisterNumber || '01',
         },
-        Comprador: {
-          TipoIdentificacion: tipoIdentificacion,
-          NumeroIdentificacion: numeroIdentificacion,
-          RazonSocial: sale.customerName || 'Cliente Consumidor Final',
-          Direccion: 'Dirección del Cliente',
-          Pais: 'VE',
-          Notificar: 'Si',
-          Telefono: phone ? [phone] : [],
-          Correo: [email],
+        comprador: {
+          tipoIdentificacion,
+          numeroIdentificacion,
+          razonSocial: sale.customerName || 'Cliente Consumidor Final',
+          direccion: 'Dirección del Cliente',
+          pais: 'VE',
+          notificar: 'Si',
+          telefono: phone ? [phone] : [],
+          correo: [email],
         },
-        Totales: {
-          NroItems: String(items.length),
-          MontoGravadoTotal: money(sale.baseTaxableUsd * rate),
-          MontoExentoTotal: money(sale.baseExemptUsd * rate),
-          MontoPercibidoTotal: '0.00',
-          SubtotalAntesDescuento: money((sale.baseTaxableUsd + sale.baseExemptUsd) * rate),
-          Subtotal: money((sale.baseTaxableUsd + sale.baseExemptUsd) * rate),
-          TotalIVA: money(sale.ivaUsd * rate),
-          MontoTotalConIVA: money(totalFiscalBs),
-          TotalAPagar: money(totalFiscalBs),
-          MontoEnLetras: 'Total en bolívares según factura fiscal',
-          ImpuestosSubtotal: [
+        totales: {
+          nroItems: String(items.length),
+          montoGravadoTotal: money(sale.baseTaxableUsd * rate),
+          montoExentoTotal: money(sale.baseExemptUsd * rate),
+          montoPercibidoTotal: '0.00',
+          subtotalAntesDescuento: money((sale.baseTaxableUsd + sale.baseExemptUsd) * rate),
+          subtotal: money((sale.baseTaxableUsd + sale.baseExemptUsd) * rate),
+          totalIVA: money(sale.ivaUsd * rate),
+          montoTotalConIVA: money(totalFiscalBs),
+          totalAPagar: money(totalFiscalBs),
+          montoEnLetras: 'Total en bolívares según factura fiscal',
+          impuestosSubtotal: [
             {
-              CodigoTotalImp: 'G',
-              AlicuotaImp: '16.00',
-              BaseImponibleImp: money(sale.baseTaxableUsd * rate),
-              ValorTotalImp: money(sale.ivaUsd * rate),
+              codigoTotalImp: 'G',
+              alicuotaImp: '16.00',
+              baseImponibleImp: money(sale.baseTaxableUsd * rate),
+              valorTotalImp: money(sale.ivaUsd * rate),
             },
           ],
-          FormasPago: formasPago,
+          formasPago,
         },
       },
-      DetallesItems: detalles,
-      InfoAdicional: [
-        { Campo: 'Caja', Valor: sale.cashRegisterNumber || '01' },
-        { Campo: 'TasaBCV', Valor: String(rate) },
-        { Campo: 'IGTF', Valor: money(sale.igtfBs) },
+      detallesItems: detalles,
+      infoAdicional: [
+        { campo: 'Caja', valor: sale.cashRegisterNumber || '01' },
+        { campo: 'TasaBCV', valor: String(rate) },
+        { campo: 'IGTF', valor: money(sale.igtfBs) },
       ],
     },
   };
@@ -315,7 +343,13 @@ export async function emitirFacturaFiscalImprenta(params: {
   if (!res.ok) {
     return { ok: false, error: res.error, kind: kindForStatus(res.status), raw: res.data };
   }
-  return { ok: true, numeroDocumento: leerNumeroDeRespuesta(res.data) || numeroDocumento, raw: res.data };
+  return {
+    ok: true,
+    numeroDocumento: leerNumeroDeRespuesta(res.data) || numeroDocumento,
+    numeroControl: leerNumeroControlDeRespuesta(res.data),
+    urlConsulta: leerUrlConsulta(res.data),
+    raw: res.data,
+  };
 }
 
 export async function consultarEstadoDocumentoImprenta(params: {

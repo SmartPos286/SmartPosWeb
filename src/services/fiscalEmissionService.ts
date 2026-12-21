@@ -112,7 +112,13 @@ export async function emitFiscalSale(params: {
 
   if (result.ok) {
     return {
-      sale: { ...withNumber, fiscalDocNumber: result.numeroDocumento || withNumber.fiscalDocNumber, fiscalStatus: 'EMITIDA' },
+      sale: {
+        ...withNumber,
+        fiscalDocNumber: result.numeroDocumento || withNumber.fiscalDocNumber,
+        fiscalControlNumber: result.numeroControl || '',
+        fiscalConsultUrl: result.urlConsulta || '',
+        fiscalStatus: 'EMITIDA',
+      },
       status: 'EMITIDA',
     };
   }
