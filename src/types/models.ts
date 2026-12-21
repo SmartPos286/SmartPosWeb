@@ -124,6 +124,7 @@ export interface Sale {
   fiscalControlNumber?: string;
   fiscalConsultUrl?: string;
   fiscalStatus?: 'PENDIENTE' | 'EMITIDA' | 'FALLIDA';
+  fiscalError?: string;
 }
 
 export interface SaleItem {

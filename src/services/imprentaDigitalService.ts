@@ -75,6 +75,11 @@ function money(value: number, decimals = 2): string {
   return n.toFixed(decimals);
 }
 
+function round2(value: number): number {
+  const n = Number.isFinite(value) ? value : 0;
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
 /** El API exige dd/MM/yyyy (rechaza yyyy-MM-dd con el código 0103). */
 function fechaEmision(ts: number): string {
   const d = new Date(ts);
@@ -171,14 +176,28 @@ export function buildDocumentoElectronico(params: {
   const descuento = Math.min(Math.max(sale.discountUsd || 0, 0), baseTotal);
   const factorDescuento = baseTotal > 0.0001 ? Math.min(Math.max((baseTotal - descuento) / baseTotal, 0), 1) : 1;
 
+  let baseGravadaBs = 0;
+  let baseExentaBs = 0;
+  let ivaTotalBs = 0;
+
   const detalles = items.map((item, idx) => {
     const isExempt = item.isTaxExempt;
     const baseUnitaria = isExempt ? item.priceUsd : item.priceUsd / 1.16;
     const baseLinea = baseUnitaria * item.quantity;
     const baseNeta = baseLinea * factorDescuento;
     const descuentoLinea = baseLinea - baseNeta;
-    const valorIva = isExempt ? 0 : baseNeta * 0.16;
-    const totalItem = baseNeta + valorIva;
+    // La API valida que la suma de las bases de los ítems coincida con
+    // ImpuestosSubtotal (error 1006), así que los ítems van en bolívares y se
+    // redondean por línea; los totales se calculan sumando esas líneas.
+    const baseNetaBs = round2(baseNeta * rate);
+    const valorIvaBs = isExempt ? 0 : round2(baseNetaBs * 0.16);
+    const totalItemBs = round2(baseNetaBs + valorIvaBs);
+    if (isExempt) {
+      baseExentaBs += baseNetaBs;
+    } else {
+      baseGravadaBs += baseNetaBs;
+      ivaTotalBs += valorIvaBs;
+    }
     return {
       numeroLinea: String(idx + 1),
       codigoCIIU: '0000',
@@ -187,20 +206,20 @@ export function buildDocumentoElectronico(params: {
       descripcion: item.productName.slice(0, 200),
       cantidad: String(item.quantity),
       unidadMedida: 'UNT',
-      precioUnitario: money(baseUnitaria, 4),
-      descuentoMonto: money(descuentoLinea),
+      precioUnitario: money(baseUnitaria * rate, 4),
+      descuentoMonto: money(descuentoLinea * rate),
       recargoMonto: '0.00',
-      precioItem: money(baseLinea),
-      precioAntesDescuento: money(baseLinea),
+      precioItem: money(baseNetaBs),
+      precioAntesDescuento: money(baseNetaBs + descuentoLinea * rate),
       codigoImpuesto: isExempt ? 'E' : 'G',
       tasaIva: isExempt ? '0' : '16',
-      valorIva: money(valorIva),
-      valorTotalItem: money(totalItem),
+      valorIva: money(valorIvaBs),
+      valorTotalItem: money(totalItemBs),
       infoAdicionalItem: [] as unknown[],
     };
   });
 
-  const totalFiscalBs = (sale.baseTaxableUsd + sale.baseExemptUsd + sale.ivaUsd) * rate;
+  const totalFiscalBs = round2(baseGravadaBs + baseExentaBs + ivaTotalBs);
 
   const formasPago: Array<Record<string, string>> = [];
   if (sale.paymentCashUsd > 0.001) {
@@ -287,12 +306,12 @@ export function buildDocumentoElectronico(params: {
         },
         totales: {
           nroItems: String(items.length),
-          montoGravadoTotal: money(sale.baseTaxableUsd * rate),
-          montoExentoTotal: money(sale.baseExemptUsd * rate),
+          montoGravadoTotal: money(baseGravadaBs),
+          montoExentoTotal: money(baseExentaBs),
           montoPercibidoTotal: '0.00',
-          subtotalAntesDescuento: money((sale.baseTaxableUsd + sale.baseExemptUsd) * rate),
-          subtotal: money((sale.baseTaxableUsd + sale.baseExemptUsd) * rate),
-          totalIVA: money(sale.ivaUsd * rate),
+          subtotalAntesDescuento: money(baseGravadaBs + baseExentaBs),
+          subtotal: money(baseGravadaBs + baseExentaBs),
+          totalIVA: money(ivaTotalBs),
           montoTotalConIVA: money(totalFiscalBs),
           totalAPagar: money(totalFiscalBs),
           montoEnLetras: 'Total en bolívares según factura fiscal',
@@ -300,8 +319,8 @@ export function buildDocumentoElectronico(params: {
             {
               codigoTotalImp: 'G',
               alicuotaImp: '16.00',
-              baseImponibleImp: money(sale.baseTaxableUsd * rate),
-              valorTotalImp: money(sale.ivaUsd * rate),
+              baseImponibleImp: money(baseGravadaBs),
+              valorTotalImp: money(ivaTotalBs),
             },
           ],
           formasPago,
@@ -342,6 +361,27 @@ export async function emitirFacturaFiscalImprenta(params: {
   const res = await callImprentaProxy('Emision', config.baseUrl.trim(), payload, params.token);
   if (!res.ok) {
     return { ok: false, error: res.error, kind: kindForStatus(res.status), raw: res.data };
+  }
+  // La API responde HTTP 200 incluso cuando rechaza el documento: el veredicto
+  // esta en "codigo" y en "validaciones" (p. ej. 203 + error 1006). Sin esto un
+  // rechazo se guardaba como factura emitida sin numero de control.
+  const data = (res.data || {}) as Record<string, unknown>;
+  const codigo = data.codigo === undefined || data.codigo === null ? '' : String(data.codigo).trim();
+  const resultado = (data.resultado && typeof data.resultado === 'object' ? data.resultado : null) as
+    | Record<string, unknown>
+    | null;
+  if (codigo && codigo !== '200') {
+    const validaciones = Array.isArray(data.validaciones) ? (data.validaciones as unknown[]).map((v) => String(v)) : [];
+    const mensaje = validaciones[0] || String(data.mensaje || 'La imprenta digital rechazo el documento.');
+    return { ok: false, error: mensaje, kind: 'rechazada', raw: res.data };
+  }
+  if (!resultado) {
+    return {
+      ok: false,
+      error: String(data.mensaje || 'La imprenta digital respondio sin los datos del documento.'),
+      kind: 'sin_confirmar',
+      raw: res.data,
+    };
   }
   return {
     ok: true,

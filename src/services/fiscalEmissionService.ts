@@ -84,7 +84,7 @@ export async function emitFiscalSale(params: {
   const numero = await nextFiscalNumber(ownerEmail);
   if (numero === null) {
     return {
-      sale: { ...sale, fiscalStatus: 'FALLIDA' },
+      sale: { ...sale, fiscalStatus: 'FALLIDA', fiscalError: 'No se pudo obtener el número de documento fiscal de la cuenta.' },
       status: 'FALLIDA',
       error: 'No se pudo obtener el número de documento fiscal de la cuenta.',
     };
@@ -94,7 +94,7 @@ export async function emitFiscalSale(params: {
   const token = await getImprentaToken(settings);
   if (!token) {
     return {
-      sale: withNumber,
+      sale: { ...withNumber, fiscalError: 'No se pudo autenticar en la Imprenta Digital.' },
       status: 'PENDIENTE',
       error: 'No se pudo autenticar en la Imprenta Digital.',
     };
@@ -123,7 +123,11 @@ export async function emitFiscalSale(params: {
     };
   }
   return {
-    sale: { ...withNumber, fiscalStatus: result.kind === 'rechazada' ? 'FALLIDA' : 'PENDIENTE' },
+    sale: {
+      ...withNumber,
+      fiscalStatus: result.kind === 'rechazada' ? 'FALLIDA' : 'PENDIENTE',
+      fiscalError: result.error || 'La imprenta digital no confirmó el documento.',
+    },
     status: result.kind === 'rechazada' ? 'FALLIDA' : 'PENDIENTE',
     error: result.error,
   };

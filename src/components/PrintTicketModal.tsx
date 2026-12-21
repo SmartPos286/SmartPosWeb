@@ -28,8 +28,17 @@ interface PrintTicketModalProps {
   onClose: () => void;
 }
 
-export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc, onClose }) => {
+export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc: docSnapshot, onClose }) => {
   const { state, notify } = usePos();
+
+  // La emisión fiscal termina después de abrir el ticket: tomamos la venta viva
+  // del estado para que el número de control aparezca sin reabrir el modal.
+  const doc = useMemo<PrintableDocument | null>(() => {
+    if (!docSnapshot || docSnapshot.type !== 'sale') return docSnapshot;
+    const live = state.sales.find((s) => s.id === docSnapshot.sale.id);
+    if (!live) return docSnapshot;
+    return { type: 'sale', sale: live, items: docSnapshot.items };
+  }, [docSnapshot, state.sales]);
   const [paperMode, setPaperMode] = useState<'80mm' | '58mm'>(state.settings.printerPaperWidth);
   const [files, setFiles] = useState<TicketFiles | null>(null);
   const [building, setBuilding] = useState(false);
