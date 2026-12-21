@@ -119,6 +119,9 @@ export interface Sale {
   cloudId?: string;
   deviceId?: string;
   syncStatus?: 'SINCRONIZADO' | 'PENDIENTE_DE_NUBE';
+  /** Número de documento fiscal asignado por el contador de la cuenta. */
+  fiscalDocNumber?: string;
+  fiscalStatus?: 'PENDIENTE' | 'EMITIDA' | 'FALLIDA';
 }
 
 export interface SaleItem {

@@ -95,6 +95,7 @@ import {
   type RealtimeSyncHandle,
 } from '../services/supabaseSyncService';
 import type { CloudUser as FirebaseUser } from '../services/supabaseClient';
+import { emitFiscalSale } from '../services/fiscalEmissionService';
 
 const clearCachedDriveAccessToken = () => undefined;
 const getCachedDriveAccessToken = (): string | null => null;
@@ -1386,6 +1387,29 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
       setPosCart([]);
       setLastCreatedSale({ sale: finalSale, items: newItems });
+
+      if (state.settings.imprentaDigital?.enabled) {
+        const settingsSnapshot = state.settings;
+        void emitFiscalSale({ settings: settingsSnapshot, sale: finalSale, items: newItems })
+          .then((result) => {
+            if (result.status === 'OFF') return;
+            setState((prev) => ({
+              ...prev,
+              sales: prev.sales.map((s) => (s.id === result.sale.id ? result.sale : s)),
+            }));
+            if (result.status === 'EMITIDA') {
+              notify('Factura fiscal emitida', `Documento ${result.sale.fiscalDocNumber}`, 'success');
+            } else {
+              notify(
+                result.status === 'PENDIENTE' ? 'Factura fiscal pendiente' : 'Factura fiscal fallida',
+                result.error || 'Revisa la configuración de la Imprenta Digital.',
+                result.status === 'PENDIENTE' ? 'warning' : 'error'
+              );
+            }
+          })
+          .catch(() => undefined);
+      }
+
       notify(
         finalSale.syncStatus === 'PENDIENTE_DE_NUBE' ? 'Venta Guardada (Pendiente de Nube)' : 'Venta Procesada',
         `Factura #${finalSale.id} por ${formatUsd(totalUsd)} (${formatBs(totalBs)})`,
