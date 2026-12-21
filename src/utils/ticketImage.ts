@@ -35,7 +35,7 @@ function money(v: number): string {
 
 function qty(v: number): string {
   const n = Number.isFinite(v) ? v : 0;
-  return Number.isInteger(n) ? String(n) : n.toFixed(2);
+  return n.toFixed(2);
 }
 
 function pad8(n: number): string {
@@ -45,14 +45,14 @@ function pad8(n: number): string {
 function dateOnly(ts: number): string {
   if (!ts || ts <= 0) return '—';
   const d = new Date(ts);
-  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+  return `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
 }
 
 function timeOnly(ts: number): string {
   if (!ts || ts <= 0) return '—';
   const d = new Date(ts);
   const hours = d.getHours();
-  const suffix = hours >= 12 ? 'PM' : 'AM';
+  const suffix = hours >= 12 ? 'pm' : 'am';
   const h12 = hours % 12 || 12;
   return `${String(h12).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')} ${suffix}`;
 }
@@ -217,8 +217,8 @@ async function drawHeader(
   pair('Hora de Emisión:', timeOnly(meta.issueTimestamp));
   pair('Fecha de Vencimiento:', dateOnly(meta.dueTimestamp));
   pair('N° de Control:', meta.controlNumber, {
-    bold: meta.controlIsFiscal,
-    color: meta.controlIsFiscal ? '#DC2626' : MUTED,
+    bold: true,
+    color: '#DC2626',
     size: meta.controlIsFiscal ? 17 : 15,
   });
   pair('Fecha de Asignación:', dateOnly(meta.issueTimestamp));
@@ -388,7 +388,7 @@ async function renderSale(
   contact: { phone?: string; address?: string; email?: string }
 ): Promise<number> {
   const rate = sale.rateBcv > 0.001 ? sale.rateBcv : 1;
-  const fiscal = Boolean(settings.isFiscalMode);
+  const fiscal = Boolean(settings.isFiscalMode) || Boolean(settings.imprentaDigital?.enabled);
 
   let y = await drawHeader(
     ctx,
@@ -396,8 +396,8 @@ async function renderSale(
     {
       title: 'FACTURA',
       docNumber: pad8(sale.id),
-      controlNumber: fiscal ? `00-${pad8(sale.id)}` : 'No Fiscal',
-      controlIsFiscal: fiscal,
+      controlNumber: 'No Fiscal',
+      controlIsFiscal: false,
       issueTimestamp: sale.timestamp,
       dueTimestamp: sale.creditDueDate > 0 ? sale.creditDueDate : sale.timestamp,
       operationCode: sale.cashRegisterNumber || settings.cashRegisterNumber || '01',
@@ -452,7 +452,7 @@ async function renderSale(
 
     setFont(ctx, 13.8, false);
     const descLines = wrapLines(ctx, item.productName, 250, 2);
-    const rowH = Math.max(40, descLines.length * 19 + 18);
+    const rowH = Math.max(48, descLines.length * 19 + 26);
 
     if (idx % 2 === 1) {
       ctx.fillStyle = ZEBRA;
@@ -701,7 +701,7 @@ async function renderQuote(
 
   items.forEach((item, idx) => {
     const descLines = wrapLines(ctx, item.productName, 480, 2);
-    const rowH = Math.max(40, descLines.length * 19 + 18);
+    const rowH = Math.max(48, descLines.length * 19 + 26);
     if (idx % 2 === 1) {
       ctx.fillStyle = ZEBRA;
       ctx.fillRect(PAD, y, RIGHT - PAD, rowH);
@@ -837,7 +837,7 @@ async function renderDeliveryNote(
 
   items.forEach((item, idx) => {
     const descLines = wrapLines(ctx, item.productName, 480, 2);
-    const rowH = Math.max(40, descLines.length * 19 + 18);
+    const rowH = Math.max(48, descLines.length * 19 + 26);
     if (idx % 2 === 1) {
       ctx.fillStyle = ZEBRA;
       ctx.fillRect(PAD, y, RIGHT - PAD, rowH);
