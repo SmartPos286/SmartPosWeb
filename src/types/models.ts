@@ -417,7 +417,12 @@ export interface Order {
   customerName: string;
   customerDocument: string;
   customerPhone: string;
+  /** Correo del cliente que llega del formulario de la tienda. */
+  customerEmail?: string;
   notes: string;
+  /** Descuento aplicado por pagar en divisas, en USD y en porcentaje. */
+  discountUsd?: number;
+  discountPct?: number;
   rateBcv: number;
   totalUsd: number;
   totalBs: number;
