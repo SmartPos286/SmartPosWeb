@@ -55,6 +55,7 @@ import type { ParsedCsvProductRow } from '../utils/csvInventory';
 import { isGlobalLicenseAdmin, resolveEffectiveRoutes } from '../utils/permissions';
 import { evaluateAssistantGate, recordAssistantTurnUsage } from '../utils/assistantGate';
 import { deliveryNoteDocId, getDeviceModelLabel, getOrCreateLocalDeviceId, orderDocId, productDocId, saleDocId } from '../utils/canonicalIds';
+import { productSupabaseId, supplierSupabaseId } from '../utils/supabaseEntityIds';
 import {
   cancelDeliveryNoteAtomically,
   checkIsAdminDoc,
@@ -97,6 +98,7 @@ import {
   upsertCompanyProfileToSupabase,
   upsertPosUserToSupabase,
   verifyAccountLicenseAccess,
+  writeCompanyLogoToSupabase,
   writeImprentaSettings,
   type CloudBackupInstanceMeta,
   type CloudCompanyProfile,
@@ -106,6 +108,18 @@ import {
   type RealtimeSyncHandle,
 } from '../services/supabaseSyncService';
 import type { CloudUser as FirebaseUser } from '../services/supabaseClient';
+import {
+  pushLocalBusinessEntitiesToSupabase,
+  updateQuoteStatusInSupabase,
+  upsertCasheaSettlementToSupabase,
+  upsertCustomerToSupabase,
+  upsertExpenseToSupabase,
+  upsertPurchaseInvoiceToSupabase,
+  upsertQuoteToSupabase,
+  upsertSupplierToSupabase,
+  upsertTerminalRecordToSupabase,
+  type CloudQuoteItemDoc,
+} from '../services/supabaseBusinessSync';
 import { emitFiscalSale } from '../services/fiscalEmissionService';
 
 const clearCachedDriveAccessToken = () => undefined;
@@ -254,6 +268,49 @@ function loadInitialState(uid?: string | null): PersistedState {
 
 function nextId(items: Array<{ id: number }>): number {
   return items.reduce((max, item) => (item.id > max ? item.id : max), 0) + 1;
+}
+
+/**
+ * Une las filas que llegan de Supabase con las que ya estan en el navegador.
+ * Respeta el id numerico local (la app entera trabaja con el) y conserva las
+ * filas locales que todavia no tienen cloudId, para no perder nada que se haya
+ * creado en este equipo sin conexion.
+ */
+function mergeCloudEntities<T extends { id: number; cloudId?: string }>(
+  prev: T[],
+  cloud: T[],
+  naturalKey: (item: T) => string
+): T[] {
+  const keyOf = (item: T) => naturalKey(item).trim().toLowerCase();
+  const prevByCloud = new Map<string, T>();
+  const prevByNatural = new Map<string, T>();
+  for (const item of prev) {
+    if (item.cloudId) prevByCloud.set(item.cloudId, item);
+    const key = keyOf(item);
+    if (key) prevByNatural.set(key, item);
+  }
+
+  const usedIds = new Set<number>();
+  let nextLocalId = nextId(prev);
+  const merged: T[] = cloud.map((cloudItem) => {
+    const key = keyOf(cloudItem);
+    const existing =
+      (cloudItem.cloudId ? prevByCloud.get(cloudItem.cloudId) : undefined) ||
+      (key ? prevByNatural.get(key) : undefined);
+    const localId = existing && !usedIds.has(existing.id) ? existing.id : nextLocalId++;
+    usedIds.add(localId);
+    return { ...cloudItem, id: localId };
+  });
+
+  const cloudIds = new Set(cloud.map((c) => c.cloudId).filter(Boolean) as string[]);
+  const cloudKeys = new Set(cloud.map(keyOf).filter(Boolean));
+  for (const localItem of prev) {
+    if (localItem.cloudId && cloudIds.has(localItem.cloudId)) continue;
+    const key = keyOf(localItem);
+    if (key && cloudKeys.has(key)) continue;
+    merged.push(localItem);
+  }
+  return merged;
 }
 
 export interface ProcessSaleInput {
@@ -715,6 +772,21 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   },
                 }));
               }
+              // El logo viaja en su propia columna y con su propia marca de tiempo:
+              // solo se aplica si el de la nube es mas nuevo que el de este equipo.
+              if (profile && profile.logoDataUrl && profile.logoUpdatedAtMs > 0) {
+                setState((prev) => {
+                  if (profile.logoUpdatedAtMs <= (prev.settings.storeLogoUpdatedAtMs || 0)) return prev;
+                  return {
+                    ...prev,
+                    settings: {
+                      ...prev.settings,
+                      storeLogoDataUrl: profile.logoDataUrl,
+                      storeLogoUpdatedAtMs: profile.logoUpdatedAtMs,
+                    },
+                  };
+                });
+              }
             },
             onUsersChange: (cloudUsers) => {
               setState((prev) => {
@@ -892,6 +964,100 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 return { ...prev, deliveryNotes: mergedNotes, deliveryNoteItems: mergedItems };
               });
             },
+            onCustomersChange: (cloudCustomers) => {
+              setState((prev) => ({
+                ...prev,
+                customers: mergeCloudEntities(prev.customers, cloudCustomers, (c) =>
+                  (c.documentId || '').trim().toUpperCase() || c.name
+                ),
+              }));
+            },
+            onSuppliersChange: (cloudSuppliers) => {
+              setState((prev) => ({
+                ...prev,
+                suppliers: mergeCloudEntities(prev.suppliers, cloudSuppliers, (s) =>
+                  (s.documentId || '').trim().toUpperCase() || s.name
+                ),
+              }));
+            },
+            onPurchaseInvoicesChange: (cloudInvoices) => {
+              setState((prev) => {
+                const supplierIdByCloud = new Map<string, number>();
+                for (const s of prev.suppliers) {
+                  if (s.cloudId) supplierIdByCloud.set(s.cloudId, s.id);
+                }
+                const withLocalSupplier = cloudInvoices.map((inv) => ({
+                  ...inv,
+                  supplierId: inv.supplierCloudId
+                    ? supplierIdByCloud.get(inv.supplierCloudId) || inv.supplierId
+                    : inv.supplierId,
+                }));
+                return {
+                  ...prev,
+                  purchaseInvoices: mergeCloudEntities(
+                    prev.purchaseInvoices,
+                    withLocalSupplier,
+                    (i) => `${(i.invoiceNumber || '').trim().toUpperCase()}|${Math.floor(i.timestamp)}`
+                  ),
+                };
+              });
+            },
+            onExpensesChange: (cloudExpenses) => {
+              setState((prev) => ({
+                ...prev,
+                expenses: mergeCloudEntities(prev.expenses, cloudExpenses, (e) =>
+                  `${Math.floor(e.timestamp)}|${Math.round(e.amountUsd * 100)}`
+                ),
+              }));
+            },
+            onQuotesChange: (cloudQuotes, cloudQuoteItems) => {
+              setState((prev) => {
+                const quotes = mergeCloudEntities(prev.quotes, cloudQuotes, (q) =>
+                  `${(q.quoteNumber || '').trim().toUpperCase()}|${Math.floor(q.timestamp)}`
+                );
+                const quoteIdByCloud = new Map<string, number>();
+                for (const q of quotes) {
+                  if (q.cloudId) quoteIdByCloud.set(q.cloudId, q.id);
+                }
+                const productIdByCloud = new Map<string, number>();
+                for (const p of prev.products) {
+                  if (p.cloudId) productIdByCloud.set(p.cloudId, p.id);
+                }
+                let nextItemId = nextId(prev.quoteItems);
+                const remoteQuoteIds = new Set(quoteIdByCloud.values());
+                const items: QuoteItem[] = prev.quoteItems.filter((it) => !remoteQuoteIds.has(it.quoteId));
+                for (const ci of cloudQuoteItems as CloudQuoteItemDoc[]) {
+                  const localQuoteId = quoteIdByCloud.get(ci.quoteCloudId);
+                  if (!localQuoteId) continue;
+                  items.push({
+                    id: nextItemId++,
+                    quoteId: localQuoteId,
+                    productId: productIdByCloud.get(ci.productCloudId) || 0,
+                    productName: ci.productName,
+                    quantity: ci.quantity,
+                    priceUsd: ci.priceUsd,
+                    isTaxExempt: ci.isTaxExempt,
+                  });
+                }
+                return { ...prev, quotes, quoteItems: items };
+              });
+            },
+            onCasheaSettlementsChange: (cloudSettlements) => {
+              setState((prev) => ({
+                ...prev,
+                casheaSettlements: mergeCloudEntities(prev.casheaSettlements, cloudSettlements, (c) =>
+                  `${Math.floor(c.settlementDate)}|${Math.round(c.grossAmountUsd * 100)}`
+                ),
+              }));
+            },
+            onPosTerminalRecordsChange: (cloudRecords) => {
+              setState((prev) => ({
+                ...prev,
+                posTerminalRecords: mergeCloudEntities(prev.posTerminalRecords, cloudRecords, (r) =>
+                  `${Math.floor(r.transactionTimestamp)}|${(r.receiptNumber || '').trim()}`
+                ),
+              }));
+            },
             onOrdersChange: (nextOrders, nextItems, newlyReady) => {
               setOrders(nextOrders);
               setOrderItems(nextItems);
@@ -1001,6 +1167,47 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.clearInterval(timer);
       window.removeEventListener('online', flushQueue);
     };
+  }, [firebaseUser, licenseAccessState]);
+
+  // Primera subida de lo que la web tenia guardado solo en el navegador.
+  // Corre una vez por cuenta, cuando la primera carga desde Supabase ya trajo
+  // los cloudId, y usa ignoreDuplicates: nunca pisa una fila que ya esta en la nube.
+  const stateRef = useRef(state);
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+  useEffect(() => {
+    if (!firebaseUser || licenseAccessState !== 'GRANTED') return;
+    const uid = firebaseUser.uid;
+    const flagKey = `smartpos286_biz_pushed_${uid}`;
+    try {
+      if (localStorage.getItem(flagKey) === '1') return;
+    } catch {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const snapshot = stateRef.current;
+      void pushLocalBusinessEntitiesToSupabase(firebaseUser, {
+        products: snapshot.products,
+        customers: snapshot.customers,
+        suppliers: snapshot.suppliers,
+        purchaseInvoices: snapshot.purchaseInvoices,
+        expenses: snapshot.expenses,
+        quotes: snapshot.quotes,
+        quoteItems: snapshot.quoteItems,
+        casheaSettlements: snapshot.casheaSettlements,
+        posTerminalRecords: snapshot.posTerminalRecords,
+      })
+        .then(() => {
+          try {
+            localStorage.setItem(flagKey, '1');
+          } catch {
+            // sin espacio en el navegador, se reintenta en la proxima sesion
+          }
+        })
+        .catch(() => undefined);
+    }, 12000);
+    return () => window.clearTimeout(timer);
   }, [firebaseUser, licenseAccessState]);
 
   // Sync Tailwind .dark class
@@ -1265,6 +1472,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         delete sanitizedPatch.companyRegistered;
         delete sanitizedPatch.imprentaDigital;
       }
+      const logoChanged =
+        typeof sanitizedPatch.storeLogoDataUrl === 'string' &&
+        sanitizedPatch.storeLogoDataUrl !== state.settings.storeLogoDataUrl;
+      if (logoChanged) {
+        sanitizedPatch.storeLogoUpdatedAtMs = Date.now();
+      }
       const nextSettings: StoreSettings = {
         ...state.settings,
         ...sanitizedPatch,
@@ -1287,6 +1500,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // La configuracion de la imprenta se respalda en la cuenta (solo el dueño la escribe).
       if (patch.imprentaDigital && currentUser?.role === 'ADMIN' && firebaseUser?.uid) {
         void writeImprentaSettings(firebaseUser.uid, patch.imprentaDigital).catch(() => undefined);
+      }
+      // El logo se guarda en su propia columna para que no lo pise el perfil.
+      if (logoChanged && currentUser?.role === 'ADMIN' && firebaseUser) {
+        void writeCompanyLogoToSupabase(firebaseUser, String(sanitizedPatch.storeLogoDataUrl || '')).catch(
+          () => undefined
+        );
       }
     },
     [currentUser?.role, firebaseUser, state.settings]
@@ -1953,17 +2172,38 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
       setQuoteCart([]);
       notify('Presupuesto Emitido', `${quote.quoteNumber} creado sin descontar stock.`, 'success');
+      if (firebaseUser) {
+        const productCloudIdByLocalId = new Map<number, string>();
+        for (const p of state.products) {
+          productCloudIdByLocalId.set(p.id, p.cloudId || productSupabaseId(p.code, p.name));
+        }
+        void upsertQuoteToSupabase(firebaseUser, quote, items, productCloudIdByLocalId)
+          .then((cloudId) =>
+            setState((prev) => ({
+              ...prev,
+              quotes: prev.quotes.map((q) => (q.id === quote.id ? { ...q, cloudId } : q)),
+            }))
+          )
+          .catch(() => undefined);
+      }
       return { quote, items };
     },
-    [currentUser, notify, quoteCart, state.quoteItems, state.quotes, state.settings]
+    [currentUser, firebaseUser, notify, quoteCart, state.quoteItems, state.products, state.quotes, state.settings]
   );
 
-  const updateQuoteStatus = useCallback((quoteId: number, status: Quote['status']) => {
-    setState((prev) => ({
-      ...prev,
-      quotes: prev.quotes.map((q) => (q.id === quoteId ? { ...q, status } : q)),
-    }));
-  }, []);
+  const updateQuoteStatus = useCallback(
+    (quoteId: number, status: Quote['status']) => {
+      const target = state.quotes.find((q) => q.id === quoteId);
+      setState((prev) => ({
+        ...prev,
+        quotes: prev.quotes.map((q) => (q.id === quoteId ? { ...q, status } : q)),
+      }));
+      if (firebaseUser && target) {
+        void updateQuoteStatusInSupabase(firebaseUser, target, status).catch(() => undefined);
+      }
+    },
+    [firebaseUser, state.quotes]
+  );
 
   const loadQuoteIntoPosCart = useCallback(
     (quoteId: number) => {
@@ -2402,9 +2642,19 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : [saved, ...prev.customers],
       }));
       notify('Cliente Guardado', cust.name, 'success');
+      if (firebaseUser) {
+        void upsertCustomerToSupabase(firebaseUser, saved)
+          .then((cloudId) =>
+            setState((prev) => ({
+              ...prev,
+              customers: prev.customers.map((c) => (c.id === saved.id ? { ...c, cloudId } : c)),
+            }))
+          )
+          .catch(() => undefined);
+      }
       return saved;
     },
-    [notify, state.customers]
+    [firebaseUser, notify, state.customers]
   );
 
   const saveSupplier = useCallback(
@@ -2419,9 +2669,19 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : [saved, ...prev.suppliers],
       }));
       notify('Proveedor Guardado', supp.name, 'success');
+      if (firebaseUser) {
+        void upsertSupplierToSupabase(firebaseUser, saved)
+          .then((cloudId) =>
+            setState((prev) => ({
+              ...prev,
+              suppliers: prev.suppliers.map((s) => (s.id === saved.id ? { ...s, cloudId } : s)),
+            }))
+          )
+          .catch(() => undefined);
+      }
       return saved;
     },
-    [notify, state.suppliers]
+    [firebaseUser, notify, state.suppliers]
   );
 
   const createPurchaseInvoice = useCallback(
@@ -2429,26 +2689,53 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const created: PurchaseInvoice = { ...inv, id: nextId(state.purchaseInvoices) };
       setState((prev) => ({ ...prev, purchaseInvoices: [created, ...prev.purchaseInvoices] }));
       notify('Factura de Compra Guardada', `Factura #${inv.invoiceNumber}`, 'success');
+      if (firebaseUser) {
+        const supplier = state.suppliers.find((s) => s.id === created.supplierId);
+        const supplierCloudId = supplier
+          ? supplier.cloudId || supplierSupabaseId(supplier.documentId, supplier.name)
+          : created.supplierCloudId || '';
+        void upsertPurchaseInvoiceToSupabase(firebaseUser, created, supplierCloudId)
+          .then((cloudId) =>
+            setState((prev) => ({
+              ...prev,
+              purchaseInvoices: prev.purchaseInvoices.map((i) =>
+                i.id === created.id ? { ...i, cloudId, supplierCloudId } : i
+              ),
+            }))
+          )
+          .catch(() => undefined);
+      }
       return created;
     },
-    [notify, state.purchaseInvoices]
+    [firebaseUser, notify, state.purchaseInvoices, state.suppliers]
   );
 
   const payPurchaseInvoice = useCallback(
     (invoiceId: number) => {
+      const current = state.purchaseInvoices.find((i) => i.id === invoiceId);
+      const updated: PurchaseInvoice | undefined = current
+        ? { ...current, isPaid: true, paidTimestamp: Date.now() }
+        : undefined;
       setState((prev) => ({
         ...prev,
-        purchaseInvoices: prev.purchaseInvoices.map((i) =>
-          i.id === invoiceId ? { ...i, isPaid: true, paidTimestamp: Date.now() } : i
-        ),
+        purchaseInvoices: prev.purchaseInvoices.map((i) => (i.id === invoiceId ? { ...i, isPaid: true, paidTimestamp: updated?.paidTimestamp || Date.now() } : i)),
       }));
       notify('Factura Pagada', 'Cuenta por pagar marcada como solvente.', 'success');
+      if (firebaseUser && updated) {
+        void upsertPurchaseInvoiceToSupabase(firebaseUser, updated, updated.supplierCloudId || '').catch(
+          () => undefined
+        );
+      }
     },
-    [notify]
+    [firebaseUser, notify, state.purchaseInvoices]
   );
 
   const updatePurchaseWithholdingVoucher = useCallback(
     (invoiceId: number, voucherNumber: string, status: PurchaseInvoice['withholdingStatus']) => {
+      const current = state.purchaseInvoices.find((i) => i.id === invoiceId);
+      const updated: PurchaseInvoice | undefined = current
+        ? { ...current, withholdingVoucherNumber: voucherNumber, withholdingStatus: status }
+        : undefined;
       setState((prev) => ({
         ...prev,
         purchaseInvoices: prev.purchaseInvoices.map((i) =>
@@ -2456,8 +2743,13 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ),
       }));
       notify('Retención Actualizada', 'Estado SENIAT actualizado.', 'success');
+      if (firebaseUser && updated) {
+        void upsertPurchaseInvoiceToSupabase(firebaseUser, updated, updated.supplierCloudId || '').catch(
+          () => undefined
+        );
+      }
     },
-    [notify]
+    [firebaseUser, notify, state.purchaseInvoices]
   );
 
   const addExpense = useCallback(
@@ -2465,9 +2757,19 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const created: Expense = { ...exp, id: nextId(state.expenses) };
       setState((prev) => ({ ...prev, expenses: [created, ...prev.expenses] }));
       notify('Gasto Registrado', `${exp.category} • ${formatUsd(exp.amountUsd)}`, 'success');
+      if (firebaseUser) {
+        void upsertExpenseToSupabase(firebaseUser, created)
+          .then((cloudId) =>
+            setState((prev) => ({
+              ...prev,
+              expenses: prev.expenses.map((e) => (e.id === created.id ? { ...e, cloudId } : e)),
+            }))
+          )
+          .catch(() => undefined);
+      }
       return created;
     },
-    [notify, state.expenses]
+    [firebaseUser, notify, state.expenses]
   );
 
   const addCasheaSettlement = useCallback(
@@ -2475,9 +2777,21 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const created: CasheaSettlement = { ...item, id: nextId(state.casheaSettlements), createdAt: Date.now() };
       setState((prev) => ({ ...prev, casheaSettlements: [created, ...prev.casheaSettlements] }));
       notify('Liquidación Cashea', `Neto recibido: ${formatUsd(item.netReceivedUsd)}`, 'success');
+      if (firebaseUser) {
+        void upsertCasheaSettlementToSupabase(firebaseUser, created)
+          .then((cloudId) =>
+            setState((prev) => ({
+              ...prev,
+              casheaSettlements: prev.casheaSettlements.map((c) =>
+                c.id === created.id ? { ...c, cloudId } : c
+              ),
+            }))
+          )
+          .catch(() => undefined);
+      }
       return created;
     },
-    [notify, state.casheaSettlements]
+    [firebaseUser, notify, state.casheaSettlements]
   );
 
   const addPosTerminalRecord = useCallback(
@@ -2485,9 +2799,21 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const created: PosTerminalRecord = { ...rec, id: nextId(state.posTerminalRecords), createdAt: Date.now() };
       setState((prev) => ({ ...prev, posTerminalRecords: [created, ...prev.posTerminalRecords] }));
       notify('Voucher Guardado', `${rec.bankOrTerminal || 'POS'} • ${rec.totalAmount.toFixed(2)} ${rec.currency}`, 'success');
+      if (firebaseUser) {
+        void upsertTerminalRecordToSupabase(firebaseUser, created)
+          .then((cloudId) =>
+            setState((prev) => ({
+              ...prev,
+              posTerminalRecords: prev.posTerminalRecords.map((r) =>
+                r.id === created.id ? { ...r, cloudId } : r
+              ),
+            }))
+          )
+          .catch(() => undefined);
+      }
       return created;
     },
-    [notify, state.posTerminalRecords]
+    [firebaseUser, notify, state.posTerminalRecords]
   );
 
   const saveUser = useCallback(

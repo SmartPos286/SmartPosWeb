@@ -160,10 +160,13 @@ export interface Customer {
   isWithholdingAgent: boolean;
   ivaRetentionPercentage: number;
   islrRetentionPercentage: number;
+  /** ID de la fila en Supabase (pos_customers.id). */
+  cloudId?: string;
 }
 
 export interface Quote {
   id: number;
+  cloudId?: string;
   quoteNumber: string;
   customerName: string;
   customerDocument: string;
@@ -244,6 +247,7 @@ export interface HeldSaleItem {
 
 export interface Supplier {
   id: number;
+  cloudId?: string;
   name: string;
   documentId: string;
   phone: string;
@@ -252,6 +256,9 @@ export interface Supplier {
 
 export interface PurchaseInvoice {
   id: number;
+  cloudId?: string;
+  /** ID del proveedor en Supabase (pos_suppliers.id), cuando viene de la nube. */
+  supplierCloudId?: string;
   supplierId: number;
   invoiceNumber: string;
   timestamp: number;
@@ -273,6 +280,7 @@ export interface PurchaseInvoice {
 
 export interface Expense {
   id: number;
+  cloudId?: string;
   category: string;
   invoiceNumber: string;
   amountUsd: number;
@@ -286,6 +294,7 @@ export interface Expense {
 
 export interface CasheaSettlement {
   id: number;
+  cloudId?: string;
   settlementDate: number;
   grossAmountUsd: number;
   commissionPercentage: number;
@@ -299,6 +308,7 @@ export interface CasheaSettlement {
 
 export interface PosTerminalRecord {
   id: number;
+  cloudId?: string;
   transactionDateTime: string;
   transactionTimestamp: number;
   receiptNumber: string;
@@ -347,6 +357,8 @@ export interface StoreSettings {
   storeAddress: string;
   storePhone: string;
   storeLogoDataUrl: string;
+  /** Marca de tiempo del logo, para no pisar el de otro dispositivo. */
+  storeLogoUpdatedAtMs?: number;
   bcvRate: number;
   cashRegisterNumber: string;
   commissionRegisters: string;

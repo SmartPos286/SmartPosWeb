@@ -41,6 +41,16 @@ import {
 } from '../utils/encryptedBackup';
 import { isGlobalLicenseAdmin } from '../utils/permissions';
 import {
+  fetchCasheaSettlementsFromSupabase,
+  fetchCustomersFromSupabase,
+  fetchExpensesFromSupabase,
+  fetchPurchaseInvoicesFromSupabase,
+  fetchQuotesFromSupabase,
+  fetchSuppliersFromSupabase,
+  fetchTerminalRecordsFromSupabase,
+  type CloudQuoteItemDoc,
+} from './supabaseBusinessSync';
+import {
   getSupabaseClient,
   mapSupabaseUser,
   requireSupabaseClient,
@@ -192,6 +202,10 @@ export interface CloudCompanyProfile {
   isCompanyRegistered: boolean;
   companyRegisteredAt: number;
   fiscalNextNumber: number;
+  /** Logo de la tienda como data URL. Vive en su propia columna para que el
+   *  perfil no lo pise cuando se guarda desde cualquiera de las dos apps. */
+  logoDataUrl: string;
+  logoUpdatedAtMs: number;
   updatedAtIso: string;
 }
 
@@ -956,8 +970,28 @@ function mapRowToCompanyProfile(row: Record<string, any>): CloudCompanyProfile {
     isCompanyRegistered: Boolean(row.isCompanyRegistered),
     companyRegisteredAt: Number(row.companyRegisteredAt || 0),
     fiscalNextNumber: Number(row.fiscalNextNumber || 0),
+    logoDataUrl: String(row.logoDataUrl || ''),
+    logoUpdatedAtMs: Number(row.logoUpdatedAtMs || 0),
     updatedAtIso: String(row.updatedAt || new Date().toISOString()),
   };
+}
+
+/**
+ * Guarda solo el logo de la tienda en la fila del perfil. Se manda aparte del
+ * resto del perfil para que ni la web ni el telefono borren el logo del otro.
+ */
+export async function writeCompanyLogoToSupabase(
+  user: CloudUser,
+  logoDataUrl: string
+): Promise<void> {
+  const client = requireSupabaseClient();
+  const email = (user.email || '').trim().toLowerCase();
+  if (!email) throw new Error('Sesion sin correo electronico valido.');
+  const { error } = await client
+    .from('pos_company_profiles')
+    .update({ logoDataUrl: logoDataUrl || '', logoUpdatedAtMs: Date.now() })
+    .eq('ownerEmail', email);
+  if (error) throw new Error(error.message);
 }
 
 function mapRowToPosUser(row: Record<string, any>, idx: number): User {
@@ -2182,6 +2216,13 @@ export function startRealtimeSupabaseSync(
     onCompanyProfileChange?: (profile: CloudCompanyProfile | null) => void;
     onUsersChange?: (users: User[]) => void;
     onProductsChange?: (products: Product[]) => void;
+    onCustomersChange?: (customers: Customer[]) => void;
+    onSuppliersChange?: (suppliers: Supplier[]) => void;
+    onPurchaseInvoicesChange?: (invoices: PurchaseInvoice[]) => void;
+    onExpensesChange?: (expenses: Expense[]) => void;
+    onQuotesChange?: (quotes: Quote[], items: CloudQuoteItemDoc[]) => void;
+    onCasheaSettlementsChange?: (settlements: CasheaSettlement[]) => void;
+    onPosTerminalRecordsChange?: (records: PosTerminalRecord[]) => void;
     onSalesChange?: (sales: Sale[], saleItems: CloudSaleItemDoc[]) => void;
     onDeliveryNotesChange?: (notes: DeliveryNote[], noteItems: CloudDeliveryNoteItemDoc[]) => void;
     onOrdersChange: (orders: Order[], items: OrderItem[], newlyReady: Order[]) => void;
@@ -2228,6 +2269,48 @@ export function startRealtimeSupabaseSync(
       .select('*')
       .eq('ownerEmail', email);
     if (!stopped && data) callbacks.onProductsChange(data.map(mapRowToProduct));
+  };
+
+  const loadCustomers = async () => {
+    if (!callbacks.onCustomersChange || stopped || !email) return;
+    const list = await fetchCustomersFromSupabase(user).catch(() => []);
+    if (!stopped) callbacks.onCustomersChange(list);
+  };
+
+  const loadSuppliers = async () => {
+    if (!callbacks.onSuppliersChange || stopped || !email) return;
+    const list = await fetchSuppliersFromSupabase(user).catch(() => []);
+    if (!stopped) callbacks.onSuppliersChange(list);
+  };
+
+  const loadPurchaseInvoices = async () => {
+    if (!callbacks.onPurchaseInvoicesChange || stopped || !email) return;
+    const list = await fetchPurchaseInvoicesFromSupabase(user).catch(() => []);
+    if (!stopped) callbacks.onPurchaseInvoicesChange(list);
+  };
+
+  const loadExpenses = async () => {
+    if (!callbacks.onExpensesChange || stopped || !email) return;
+    const list = await fetchExpensesFromSupabase(user).catch(() => []);
+    if (!stopped) callbacks.onExpensesChange(list);
+  };
+
+  const loadQuotesAndItems = async () => {
+    if (!callbacks.onQuotesChange || stopped || !email) return;
+    const result = await fetchQuotesFromSupabase(user).catch(() => ({ quotes: [], items: [] }));
+    if (!stopped) callbacks.onQuotesChange(result.quotes, result.items);
+  };
+
+  const loadCasheaSettlements = async () => {
+    if (!callbacks.onCasheaSettlementsChange || stopped || !email) return;
+    const list = await fetchCasheaSettlementsFromSupabase(user).catch(() => []);
+    if (!stopped) callbacks.onCasheaSettlementsChange(list);
+  };
+
+  const loadTerminalRecords = async () => {
+    if (!callbacks.onPosTerminalRecordsChange || stopped || !email) return;
+    const list = await fetchTerminalRecordsFromSupabase(user).catch(() => []);
+    if (!stopped) callbacks.onPosTerminalRecordsChange(list);
   };
 
   const loadSalesAndItems = async () => {
@@ -2382,6 +2465,13 @@ export function startRealtimeSupabaseSync(
   void loadCompanyProfile();
   void loadPosUsers();
   void loadProducts();
+  void loadCustomers();
+  void loadSuppliers();
+  void loadPurchaseInvoices();
+  void loadExpenses();
+  void loadQuotesAndItems();
+  void loadCasheaSettlements();
+  void loadTerminalRecords();
   void loadSalesAndItems();
   void loadDeliveryNotesAndItems();
   void loadOrdersAndItems();
@@ -2410,6 +2500,46 @@ export function startRealtimeSupabaseSync(
       'postgres_changes',
       { event: '*', schema: 'public', table: 'pos_products', filter: `ownerEmail=eq.${email}` },
       () => void loadProducts()
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'pos_customers', filter: `ownerEmail=eq.${email}` },
+      () => void loadCustomers()
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'pos_suppliers', filter: `ownerEmail=eq.${email}` },
+      () => void loadSuppliers()
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'pos_purchase_invoices', filter: `ownerEmail=eq.${email}` },
+      () => void loadPurchaseInvoices()
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'pos_expenses', filter: `ownerEmail=eq.${email}` },
+      () => void loadExpenses()
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'pos_quotes', filter: `ownerEmail=eq.${email}` },
+      () => void loadQuotesAndItems()
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'pos_quote_items', filter: `ownerEmail=eq.${email}` },
+      () => void loadQuotesAndItems()
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'pos_cashea_settlements', filter: `ownerEmail=eq.${email}` },
+      () => void loadCasheaSettlements()
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'pos_terminal_records', filter: `ownerEmail=eq.${email}` },
+      () => void loadTerminalRecords()
     )
     .on(
       'postgres_changes',
