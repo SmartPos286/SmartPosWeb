@@ -197,6 +197,8 @@ export interface CloudCompanyProfile {
   bcvRate: number;
   minProfitMarginEnabled: boolean;
   minProfitMarginPercent: number;
+  /** Descuento por pago en divisas (0-100). Se resta; el IGTF se suma aparte. */
+  divisasDiscountPct: number;
   cashRegisterCommissionEnabled: boolean;
   commissionEnabledRegisters: string;
   isCompanyRegistered: boolean;
@@ -968,6 +970,7 @@ function mapRowToCompanyProfile(row: Record<string, any>): CloudCompanyProfile {
     bcvRate: Number(row.bcvRate || 1),
     minProfitMarginEnabled: Boolean(row.minProfitMarginEnabled),
     minProfitMarginPercent: Number(row.minProfitMarginPercent || 0),
+    divisasDiscountPct: Number(row.descuentoDivisasPct || 0),
     cashRegisterCommissionEnabled: Boolean(row.cashRegisterCommissionEnabled),
     commissionEnabledRegisters: String(row.commissionEnabledRegisters || ''),
     isCompanyRegistered: Boolean(row.isCompanyRegistered),
@@ -1046,6 +1049,7 @@ export async function upsertCompanyProfileToSupabase(
     bcvRate: Math.max(0.01, Number(settings.bcvRate) || 1),
     minProfitMarginEnabled: Boolean(settings.isMinProfitMarginEnabled),
     minProfitMarginPercent: Math.max(0, Number(settings.minProfitMarginPercent) || 0),
+    descuentoDivisasPct: Math.max(0, Math.min(100, Number(settings.divisasDiscountPct) || 0)),
     cashRegisterCommissionEnabled: Boolean(settings.commissionRegisters.trim()),
     commissionEnabledRegisters: settings.commissionRegisters.trim().slice(0, 120),
     isCompanyRegistered: isReg,
