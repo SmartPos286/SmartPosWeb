@@ -279,8 +279,14 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc: docSnap
                     <p>Monto Exento (0%): {formatBs(doc.sale.baseExemptUsd * doc.sale.rateBcv)}</p>
                   )}
                   <p>IVA (16%): {formatBs(saleIvaUsd * doc.sale.rateBcv)}</p>
+                  {(doc.sale.divisasDiscountUsd ?? 0) > 0.001 && (
+                    <p className="text-emerald-700">
+                      Descuento pago divisas ({doc.sale.divisasDiscountPct ?? 0}%): -
+                      {formatBs((doc.sale.divisasDiscountUsd ?? 0) * doc.sale.rateBcv)}
+                    </p>
+                  )}
                   {doc.sale.igtfUsd > 0.001 && (
-                    <p>IGTF (3% Divisas): {formatBs(doc.sale.igtfBs || doc.sale.igtfUsd * doc.sale.rateBcv)}</p>
+                    <p>IGTF (3% Divisas, impuesto): {formatBs(doc.sale.igtfBs || doc.sale.igtfUsd * doc.sale.rateBcv)}</p>
                   )}
                   <p className="pt-1 text-sm font-extrabold">
                     TOTAL: {formatBs(doc.sale.totalBs || doc.sale.totalUsd * doc.sale.rateBcv)}

@@ -197,6 +197,8 @@ export interface CloudCompanyProfile {
   bcvRate: number;
   minProfitMarginEnabled: boolean;
   minProfitMarginPercent: number;
+  /** Descuento por pago en divisas (0-100). Se resta; el IGTF se suma aparte. */
+  divisasDiscountPct: number;
   cashRegisterCommissionEnabled: boolean;
   commissionEnabledRegisters: string;
   isCompanyRegistered: boolean;
@@ -447,10 +449,13 @@ function mapPedidoToOrder(row: Record<string, any>, idx: number): { order: Order
     origin: 'CATALOGO',
     status: ORDER_STATUS_FROM_DB[statusKey] || 'PENDIENTE',
     paymentStatus: 'POR_COBRAR',
-    customerName: String(row.nota ? 'Pedido Catálogo' : 'Consumidor Final'),
-    customerDocument: '',
-    customerPhone: '',
+    customerName: String(row.nombre || '').trim() || (row.nota ? 'Pedido Catálogo' : 'Consumidor Final'),
+    customerDocument: String(row.cedula || ''),
+    customerPhone: String(row.telefono || ''),
+    customerEmail: String(row.correo || ''),
     notes: String(row.nota || ''),
+    discountUsd: Number(row.descuento_usd || 0),
+    discountPct: Number(row.descuento_pct || 0),
     rateBcv: 1,
     totalUsd,
     totalBs: totalUsd,
@@ -965,6 +970,7 @@ function mapRowToCompanyProfile(row: Record<string, any>): CloudCompanyProfile {
     bcvRate: Number(row.bcvRate || 1),
     minProfitMarginEnabled: Boolean(row.minProfitMarginEnabled),
     minProfitMarginPercent: Number(row.minProfitMarginPercent || 0),
+    divisasDiscountPct: Number(row.descuentoDivisasPct || 0),
     cashRegisterCommissionEnabled: Boolean(row.cashRegisterCommissionEnabled),
     commissionEnabledRegisters: String(row.commissionEnabledRegisters || ''),
     isCompanyRegistered: Boolean(row.isCompanyRegistered),
@@ -1043,6 +1049,7 @@ export async function upsertCompanyProfileToSupabase(
     bcvRate: Math.max(0.01, Number(settings.bcvRate) || 1),
     minProfitMarginEnabled: Boolean(settings.isMinProfitMarginEnabled),
     minProfitMarginPercent: Math.max(0, Number(settings.minProfitMarginPercent) || 0),
+    descuentoDivisasPct: Math.max(0, Math.min(100, Number(settings.divisasDiscountPct) || 0)),
     cashRegisterCommissionEnabled: Boolean(settings.commissionRegisters.trim()),
     commissionEnabledRegisters: settings.commissionRegisters.trim().slice(0, 120),
     isCompanyRegistered: isReg,
@@ -1567,6 +1574,12 @@ export async function recordOrderAtomically(
       total: Math.max(0, Number(order.totalUsd || 0)),
       nota: [order.customerName, order.customerPhone, order.notes].filter(Boolean).join(' · ').slice(0, 500),
       estado: ORDER_STATUS_TO_DB[order.status] || 'pendiente',
+      nombre: order.customerName || '',
+      cedula: order.customerDocument || '',
+      telefono: (order.customerPhone || '').replace(/[^0-9]/g, ''),
+      correo: order.customerEmail || '',
+      descuento_usd: Number(order.discountUsd || 0),
+      descuento_pct: Number(order.discountPct || 0),
     })
     .select('id')
     .single();
@@ -1884,16 +1897,20 @@ export async function syncEncryptedBackupToSupabase(
 
 export async function fetchEncryptedBackupFromSupabase(
   user: CloudUser,
-  source: 'web' | 'app'
+  source: 'web' | 'app' | 'desktop'
 ): Promise<DirectEncryptedBackupDoc | null> {
   const client = getSupabaseClient();
   const email = (user.email || '').trim().toLowerCase();
   if (!client || !email) return null;
+  // Una cuenta puede tener varias filas (web, app, escritorio): nos quedamos con la
+  // mas reciente. Sin el orden y el limit, maybeSingle falla en cuanto hay mas de una.
   const { data, error } = await client
     .from('pos_backups')
     .select('*')
     .eq('ownerEmail', email)
     .eq('source', source)
+    .order('exportedAtMs', { ascending: false })
+    .limit(1)
     .maybeSingle();
   if (error || !data) return null;
   return mapRowToPosBackup(data);
@@ -1912,6 +1929,7 @@ export async function listEncryptedBackupsFromSupabase(
   const rows = await Promise.all([
     fetchEncryptedBackupFromSupabase(user, 'web'),
     fetchEncryptedBackupFromSupabase(user, 'app'),
+    fetchEncryptedBackupFromSupabase(user, 'desktop'),
   ]);
   return rows.filter(Boolean) as DirectEncryptedBackupMeta[];
 }
@@ -2430,6 +2448,8 @@ export function startRealtimeSupabaseSync(
       .from('pos_backups')
       .select('deviceId, exportedAtMs')
       .eq('ownerEmail', email)
+      .order('exportedAtMs', { ascending: false })
+      .limit(1)
       .maybeSingle();
     if (!stopped && data) {
       const exportedAtMs = Number(data.exportedAtMs || 0);

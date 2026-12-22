@@ -1789,7 +1789,14 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const breakdown = calculateCartBreakdown(posCart, input.discountUsd);
       const igtfUsd = input.paymentCashUsd > 0.001 ? round2(input.paymentCashUsd * 0.03) : 0;
       const igtfBs = round2(igtfUsd * rate);
-      const totalUsd = round2(breakdown.subtotalWithIvaUsd + igtfUsd);
+      // Descuento por pagar en divisas: se RESTA del subtotal y es configurable.
+      // No confundir con el IGTF, que es un impuesto del 3% y se SUMA.
+      const divisasDiscountPct = Math.max(0, Math.min(100, Number(state.settings.divisasDiscountPct) || 0));
+      const pagaEnDivisas = input.paymentCashUsd > 0.001;
+      const divisasDiscountUsd = pagaEnDivisas && divisasDiscountPct > 0
+        ? round2(breakdown.subtotalWithIvaUsd * (divisasDiscountPct / 100))
+        : 0;
+      const totalUsd = round2(breakdown.subtotalWithIvaUsd - divisasDiscountUsd + igtfUsd);
       const totalBs = round2(totalUsd * rate);
 
       const customer = input.customerId ? state.customers.find((c) => c.id === input.customerId) : undefined;
@@ -1862,6 +1869,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         creditNotes: input.creditNotes,
         igtfUsd,
         igtfBs,
+        divisasDiscountUsd,
+        divisasDiscountPct: pagaEnDivisas ? divisasDiscountPct : 0,
         baseTaxableUsd: breakdown.baseTaxableUsd,
         baseExemptUsd: breakdown.baseExemptUsd,
         ivaUsd: breakdown.ivaUsd,

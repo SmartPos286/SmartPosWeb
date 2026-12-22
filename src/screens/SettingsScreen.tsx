@@ -112,6 +112,7 @@ export const SettingsScreen: React.FC = () => {
   const [cashRegisterNumber, setCashRegisterNumber] = useState(state.settings.cashRegisterNumber);
   const [commissionRegisters, setCommissionRegisters] = useState(state.settings.commissionRegisters);
   const [minMargin, setMinMargin] = useState(String(state.settings.minProfitMarginPercent));
+  const [divisasDiscount, setDivisasDiscount] = useState(String(state.settings.divisasDiscountPct ?? 0));
 
   const [imprentaCfg, setImprentaCfg] = useState<ImprentaDigitalConfig>(
     state.settings.imprentaDigital || {
@@ -135,6 +136,7 @@ export const SettingsScreen: React.FC = () => {
     setCashRegisterNumber(state.settings.cashRegisterNumber);
     setCommissionRegisters(state.settings.commissionRegisters);
     setMinMargin(String(state.settings.minProfitMarginPercent));
+    setDivisasDiscount(String(state.settings.divisasDiscountPct ?? 0));
     if (state.settings.imprentaDigital) {
       setImprentaCfg(state.settings.imprentaDigital);
     }
@@ -159,6 +161,7 @@ export const SettingsScreen: React.FC = () => {
         cashRegisterNumber: cashRegisterNumber.trim() || '01',
         commissionRegisters: commissionRegisters.trim(),
         minProfitMarginPercent: Math.max(0, Number(minMargin) || 0),
+        divisasDiscountPct: Math.max(0, Math.min(100, Number(divisasDiscount) || 0)),
       });
       notify(
         'Operación Actualizada',
@@ -176,6 +179,7 @@ export const SettingsScreen: React.FC = () => {
       cashRegisterNumber: cashRegisterNumber.trim() || '01',
       commissionRegisters: commissionRegisters.trim(),
       minProfitMarginPercent: Math.max(0, Number(minMargin) || 0),
+      divisasDiscountPct: Math.max(0, Math.min(100, Number(divisasDiscount) || 0)),
     });
     notify('Ajustes Guardados', 'Configuración del comercio actualizada correctamente.', 'success');
   };
@@ -462,6 +466,20 @@ export const SettingsScreen: React.FC = () => {
               onChange={(e) => setMinMargin(e.target.value)}
               className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 font-mono-num dark:border-slate-600 dark:bg-slate-900"
             />
+          </div>
+          <div>
+            <label className="mb-1 block font-bold">Descuento por pago en divisas (%)</label>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={divisasDiscount}
+              onChange={(e) => setDivisasDiscount(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 font-mono-num dark:border-slate-600 dark:bg-slate-900"
+            />
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Se resta del total cuando el cliente paga en divisas. Es distinto del IGTF (3%), que es un impuesto y se suma. Dejalo en 0 para no descontar.
+            </p>
           </div>
           <div>
             <label className="mb-1 block font-bold">Ancho Papel Térmico</label>
