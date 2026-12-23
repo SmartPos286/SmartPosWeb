@@ -50,6 +50,7 @@ import {
   fetchTerminalRecordsFromSupabase,
   type CloudQuoteItemDoc,
 } from './supabaseBusinessSync';
+import { CATALOG_STORAGE_BUCKET } from './supabaseCatalog';
 import {
   getSupabaseClient,
   mapSupabaseUser,
@@ -998,6 +999,46 @@ export async function writeCompanyLogoToSupabase(
     .update({ logoDataUrl: logoDataUrl || '', logoUpdatedAtMs: Date.now() })
     .eq('ownerEmail', email);
   if (error) throw new Error(error.message);
+}
+
+/**
+ * Publica el logo de la cuenta en la tienda web (negocios.logo_url) para que la
+ * pagina publica y el panel muestren el mismo logo que el POS. Es best-effort:
+ * si la cuenta no tiene tienda, no hay sesion o el logo no es una imagen, no hace nada.
+ */
+export async function publishLogoToStorefront(user: CloudUser, logoDataUrl: string): Promise<void> {
+  const client = getSupabaseClient();
+  const uid = (user.uid || '').trim();
+  const dataUrl = (logoDataUrl || '').trim();
+  if (!client || !uid || !dataUrl.startsWith('data:image/')) return;
+  try {
+    const { data: negocio } = await client
+      .from('negocios')
+      .select('id')
+      .eq('dueno', uid)
+      .maybeSingle();
+    const negocioId = negocio ? String((negocio as Record<string, unknown>).id || '') : '';
+    if (!negocioId) return;
+    const comma = dataUrl.indexOf(',');
+    if (comma <= 0) return;
+    const mimeMatch = /^data:([^;]+)/.exec(dataUrl.slice(0, comma));
+    const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+    const binary = atob(dataUrl.slice(comma + 1));
+    const buffer = new ArrayBuffer(binary.length);
+    const view = new Uint8Array(buffer);
+    for (let i = 0; i < binary.length; i += 1) view[i] = binary.charCodeAt(i);
+    const path = `${uid}/logo-${Math.floor(Date.now() / 1000)}.jpg`;
+    const { error: uploadError } = await client.storage
+      .from(CATALOG_STORAGE_BUCKET)
+      .upload(path, buffer, { contentType: mime, upsert: true });
+    if (uploadError) return;
+    const { data: pub } = client.storage.from(CATALOG_STORAGE_BUCKET).getPublicUrl(path);
+    const publicUrl = pub && pub.publicUrl ? pub.publicUrl : '';
+    if (!publicUrl) return;
+    await client.from('negocios').update({ logo_url: publicUrl }).eq('dueno', uid);
+  } catch {
+    // El logo de la cuenta ya quedo guardado; la tienda se puede actualizar luego.
+  }
 }
 
 function mapRowToPosUser(row: Record<string, any>, idx: number): User {

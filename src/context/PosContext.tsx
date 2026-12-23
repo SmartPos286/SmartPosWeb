@@ -92,6 +92,7 @@ import {
   syncProductDeltaOrUpsert,
   syncWorkspaceToSupabase as syncWorkspaceToFirebase,
   testSupabaseConnection as testConnection,
+  publishLogoToStorefront,
   updateOrderStatusAtomically,
   updateSaleCreditOrWithholdingCloud,
   upsertAccountLicenseAsAdmin,
@@ -1504,6 +1505,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // El logo se guarda en su propia columna para que no lo pise el perfil.
       if (logoChanged && currentUser?.role === 'ADMIN' && firebaseUser) {
         void writeCompanyLogoToSupabase(firebaseUser, String(sanitizedPatch.storeLogoDataUrl || '')).catch(
+          () => undefined
+        );
+        // El mismo logo se publica en la tienda web, para que el panel y la pagina
+        // publica muestren lo que se cambio aca. Si la cuenta no tiene tienda, no hace nada.
+        void publishLogoToStorefront(firebaseUser, String(sanitizedPatch.storeLogoDataUrl || '')).catch(
           () => undefined
         );
       }
