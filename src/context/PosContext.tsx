@@ -52,6 +52,7 @@ import {
   parseComboComponents,
   round2,
 } from '../utils/currencyMath';
+import { fetchBcvRate } from '../utils/bcvRate';
 import type { ParsedCsvProductRow } from '../utils/csvInventory';
 import { isGlobalLicenseAdmin, resolveEffectiveRoutes } from '../utils/permissions';
 import { evaluateAssistantGate, recordAssistantTurnUsage } from '../utils/assistantGate';
@@ -1661,22 +1662,25 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const syncBcvRateFromApi = useCallback(async () => {
     setIsSyncingRate(true);
     try {
-      const res = await fetch('/api/bcv-rate');
-      const data = (await res.json()) as { ok?: boolean; bcvRateUsd?: number; error?: string };
-      if (!res.ok || !data.ok || !data.bcvRateUsd) {
-        notify('Error BCV', data.error || 'No se pudo consultar la tasa oficial.', 'error');
-        return false;
-      }
-      updateSettings({ bcvRate: round2(data.bcvRateUsd) });
-      notify('Tasa BCV Actualizada', `Nueva tasa oficial: Bs. ${data.bcvRateUsd.toFixed(2)}`, 'success');
+      const tasa = await fetchBcvRate({ force: true });
+      updateSettings({ bcvRate: round2(tasa.rate) });
+      notify(
+        'Tasa BCV Actualizada',
+        `Tasa oficial: Bs. ${tasa.rate.toFixed(2)}${tasa.date ? ` (${tasa.date})` : ''}`,
+        'success'
+      );
       return true;
     } catch {
-      notify('Sin Conexión BCV', 'No fue posible conectar con el servicio de tasa BCV.', 'error');
+      notify(
+        'Sin Conexión BCV',
+        `No se pudo consultar la tasa oficial. Se sigue usando la guardada: Bs. ${round2(state.settings.bcvRate).toFixed(2)}.`,
+        'error'
+      );
       return false;
     } finally {
       setIsSyncingRate(false);
     }
-  }, [notify, updateSettings]);
+  }, [notify, updateSettings, state.settings.bcvRate]);
 
   const login = useCallback(
     (username: string, pin: string) => {
@@ -3981,13 +3985,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const checkBcvSilent = async () => {
       try {
         if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-        const res = await fetch('/api/bcv-rate');
-        if (!res.ok) return;
-        const data = (await res.json()) as { ok?: boolean; bcvRateUsd?: number };
-        if (data.ok && data.bcvRateUsd && data.bcvRateUsd > 0) {
+        const tasa = await fetchBcvRate();
+        if (tasa.rate > 0) {
           setState((prev) => ({
             ...prev,
-            settings: { ...prev.settings, bcvRate: round2(data.bcvRateUsd!) },
+            settings: { ...prev.settings, bcvRate: round2(tasa.rate) },
           }));
         }
       } catch {
