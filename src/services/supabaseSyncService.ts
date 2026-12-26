@@ -451,7 +451,6 @@ function mapPedidoToOrder(row: Record<string, any>, idx: number): { order: Order
     orderNumber: String(row.id || `PED-${idx + 1}`).slice(0, 12).toUpperCase(),
     origin: 'CATALOGO',
     status: ORDER_STATUS_FROM_DB[statusKey] || 'PENDIENTE',
-    paymentStatus: 'POR_COBRAR',
     customerName: String(row.nombre || '').trim() || (row.nota ? 'Pedido Catálogo' : 'Consumidor Final'),
     customerDocument: String(row.cedula || ''),
     customerPhone: String(row.telefono || ''),
@@ -466,6 +465,9 @@ function mapPedidoToOrder(row: Record<string, any>, idx: number): { order: Order
     deviceId: 'smartlist286',
     createdAtMs: createdMs,
     updatedAtMs: createdMs,
+    saleCloudId: row.factura_id ? String(row.factura_id) : undefined,
+    invoicedAtMs: row.cobrado_en ? isoToMs(row.cobrado_en) : undefined,
+    paymentStatus: row.factura_id ? 'COBRADO' : 'POR_COBRAR',
   };
   return { order, items };
 }
@@ -1534,10 +1536,23 @@ export async function recordSaleAtomically(
     const { error: itemsError } = await client
       .from('pos_sale_items')
       .upsert(itemRows, { onConflict: 'id' });
-    if (itemsError) throw new Error(itemsError.message);
+    if (itemsError) {
+      // Sin lineas la venta no sirve, y el reintento no las volveria a insertar
+      // (la venta ya existiria). Se deshace todo: fila de venta y stock.
+      await client.from('pos_sales').delete().eq('id', sCloudId);
+      await rollbackAppliedStockDeltas(owner, appliedDeltas);
+      throw new Error(`No se pudieron guardar las lineas de la venta: ${itemsError.message}`);
+    }
   }
 
   return sCloudId;
+}
+
+export class MissingCatalogStoreError extends Error {
+  constructor(message = 'La cuenta no tiene una tienda creada, asi que el pedido no se pudo guardar en la nube.') {
+    super(message);
+    this.name = 'MissingCatalogStoreError';
+  }
 }
 
 export async function recordOrderAtomically(
@@ -1553,7 +1568,8 @@ export async function recordOrderAtomically(
     .eq('dueno', uid)
     .maybeSingle();
   if (!negocio) {
-    return order.cloudId || orderDocId(order.orderNumber, order.createdAtMs);
+    // Antes se devolvia exito sin guardar nada y el pedido se perdia en silencio.
+    throw new MissingCatalogStoreError();
   }
 
   const detalle = await Promise.all(
@@ -1569,25 +1585,57 @@ export async function recordOrderAtomically(
     })
   );
 
-  const { data, error } = await client
-    .from('pedidos')
-    .insert({
-      negocio_id: negocio.id,
-      detalle,
-      total: Math.max(0, Number(order.totalUsd || 0)),
-      nota: [order.customerName, order.customerPhone, order.notes].filter(Boolean).join(' · ').slice(0, 500),
-      estado: ORDER_STATUS_TO_DB[order.status] || 'pendiente',
-      nombre: order.customerName || '',
-      cedula: order.customerDocument || '',
-      telefono: (order.customerPhone || '').replace(/[^0-9]/g, ''),
-      correo: order.customerEmail || '',
-      descuento_usd: Number(order.discountUsd || 0),
-      descuento_pct: Number(order.discountPct || 0),
-    })
-    .select('id')
-    .single();
+  const row: Record<string, unknown> = {
+    negocio_id: negocio.id,
+    detalle,
+    total: Math.max(0, Number(order.totalUsd || 0)),
+    nota: [order.customerName, order.customerPhone, order.notes].filter(Boolean).join(' · ').slice(0, 500),
+    estado: ORDER_STATUS_TO_DB[order.status] || 'pendiente',
+    nombre: order.customerName || '',
+    cedula: order.customerDocument || '',
+    telefono: (order.customerPhone || '').replace(/[^0-9]/g, ''),
+    correo: order.customerEmail || '',
+    descuento_usd: Number(order.discountUsd || 0),
+    descuento_pct: Number(order.discountPct || 0),
+  };
+  // Vinculo con la factura: solo se manda si ya existe la columna en la base.
+  if (order.saleCloudId) row.factura_id = order.saleCloudId;
+  if (order.invoicedAtMs) row.cobrado_en = new Date(order.invoicedAtMs).toISOString();
+
+  const { data, error } = await client.from('pedidos').insert(row).select('id').single();
   if (error) throw new Error(error.message);
   return String(data.id);
+}
+
+/**
+ * Deja escrito en el pedido que factura lo cobro. Si la base todavia no tiene las
+ * columnas, se avisa y el pedido sigue funcionando (solo queda sin vinculo).
+ */
+export async function linkOrderToSale(
+  uid: string,
+  orderCloudId: string,
+  saleCloudId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const client = requireSupabaseClient();
+  const { data: negocio } = await client
+    .from('negocios')
+    .select('id')
+    .eq('dueno', uid)
+    .maybeSingle();
+  if (!negocio) return { ok: false, error: 'La cuenta no tiene tienda creada.' };
+
+  const { error } = await client
+    .from('pedidos')
+    .update({ factura_id: saleCloudId, cobrado_en: new Date().toISOString() })
+    .eq('id', orderCloudId)
+    .eq('negocio_id', negocio.id);
+  if (error) {
+    if (error.code === '42703' || /column .* does not exist/i.test(error.message)) {
+      return { ok: false, error: 'Falta la columna factura_id en pedidos: aplica la migracion 20261226_pedidos_factura.sql.' };
+    }
+    return { ok: false, error: error.message };
+  }
+  return { ok: true };
 }
 
 export async function updateOrderStatusAtomically(

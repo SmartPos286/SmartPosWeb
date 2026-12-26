@@ -72,6 +72,8 @@ import {
   fetchWorkspaceSummaryFromSupabase as fetchWorkspaceSummaryFromFirebase,
   InsufficientSupabaseStockError,
   invoiceDeliveryNoteAtomically,
+  linkOrderToSale,
+  MissingCatalogStoreError,
   listEncryptedBackupsFromSupabase as listEncryptedBackupsFromFirestore,
   listWorkspaceBackupsFromSupabase as listWorkspaceBackupsFromFirebase,
   onSupabaseAuthStateChanged as onAuthStateChanged,
@@ -151,6 +153,7 @@ import { exportDatabaseToSql, importDatabaseFromSql } from '../utils/sqlBackup';
 
 const STORAGE_KEY_PREFIX = 'smartpos286_store_v1_';
 const PENDING_CLOUD_SALES_KEY_PREFIX = 'smartpos286_pending_cloud_sales_v1_';
+const PENDING_CLOUD_ORDERS_KEY_PREFIX = 'smartpos286_pending_cloud_orders_v1_';
 
 function getStorageKey(uid?: string | null): string {
   return uid ? `${STORAGE_KEY_PREFIX}${uid}` : '';
@@ -165,6 +168,39 @@ interface PendingCloudSale {
   sale: Sale;
   items: SaleItem[];
   productsSnapshot: Product[];
+}
+
+interface PendingCloudOrder {
+  cloudId: string;
+  order: Order;
+  items: OrderItem[];
+}
+
+function getPendingCloudOrdersKey(uid?: string | null): string {
+  return uid ? `${PENDING_CLOUD_ORDERS_KEY_PREFIX}${uid}` : '';
+}
+
+function loadPendingCloudOrders(uid?: string | null): PendingCloudOrder[] {
+  const key = getPendingCloudOrdersKey(uid);
+  if (!key) return [];
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PendingCloudOrder[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePendingCloudOrders(uid: string | null | undefined, list: PendingCloudOrder[]): void {
+  const key = getPendingCloudOrdersKey(uid);
+  if (!key) return;
+  try {
+    localStorage.setItem(key, JSON.stringify(list));
+  } catch {
+    // sin espacio en el navegador
+  }
 }
 
 function loadPendingCloudSales(uid?: string | null): PendingCloudSale[] {
@@ -559,6 +595,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isCompanyProfileLoaded, setIsCompanyProfileLoaded] = useState(false);
   const [activeRoute, setActiveRouteState] = useState<AppRoute>('home');
   const [posCart, setPosCart] = useState<CartItem[]>([]);
+  // De donde vino el carrito actual: un pedido o una nota de entrega que se esta cobrando.
+  // Sirve para cerrar el pedido o la nota SOLO cuando la venta ya existe de verdad.
+  const posCartSourceRef = useRef<{ kind: 'order' | 'delivery'; id: number; cloudId?: string } | null>(null);
   const [quoteCart, setQuoteCart] = useState<CartItem[]>([]);
   const [deliveryCart, setDeliveryCart] = useState<CartItem[]>([]);
   const [isSyncingRate, setIsSyncingRate] = useState(false);
@@ -1219,6 +1258,52 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [firebaseUser, licenseAccessState, state.saleItems, state.sales, state.settings]);
 
+  // Cola de pedidos que no se pudieron subir (sin tienda creada o sin red).
+  // Se reintenta sola, como la de ventas, para que no se pierda ninguno.
+  useEffect(() => {
+    if (!firebaseUser || licenseAccessState !== 'GRANTED') return;
+    const uid = firebaseUser.uid;
+    const flushOrders = async () => {
+      const queue = loadPendingCloudOrders(uid);
+      if (queue.length === 0) return;
+      const remaining: PendingCloudOrder[] = [];
+      let uploaded = 0;
+      for (const entry of queue) {
+        try {
+          await recordOrderAtomically(uid, entry.order, entry.items, state.products);
+          uploaded += 1;
+        } catch {
+          remaining.push(entry);
+        }
+      }
+      savePendingCloudOrders(uid, remaining);
+      if (uploaded > 0) {
+        const pendingIds = new Set(remaining.map((r) => r.cloudId));
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.cloudId && !pendingIds.has(o.cloudId) ? { ...o, syncStatus: 'SINCRONIZADO' } : o
+          )
+        );
+        setToasts((prev) => [
+          ...prev.slice(-3),
+          {
+            id: `orders-queue-${Date.now()}`,
+            title: 'Pedidos subidos',
+            message: `${uploaded} pedido${uploaded === 1 ? '' : 's'} de la cola ya está en la nube.`,
+            type: 'success',
+          },
+        ]);
+      }
+    };
+    void flushOrders();
+    const timer = window.setInterval(() => void flushOrders(), 30_000);
+    window.addEventListener('online', flushOrders);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', flushOrders);
+    };
+  }, [firebaseUser, licenseAccessState, state.products]);
+
   // Primera subida de lo que la web tenia guardado solo en el navegador.
   // Corre una vez por cuenta, cuando la primera carga desde Supabase ya trajo
   // los cloudId, y usa ignoreDuplicates: nunca pisa una fila que ya esta en la nube.
@@ -1777,6 +1862,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const clearCart = useCallback((target: 'pos' | 'quote' | 'delivery') => {
+    if (target === 'pos') posCartSourceRef.current = null;
     getCartSetter(target)([]);
   }, []);
 
@@ -1977,8 +2063,57 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         sales: [finalSale, ...prev.sales],
         saleItems: [...prev.saleItems, ...newItems],
       }));
+      const cartSource = posCartSourceRef.current;
+      posCartSourceRef.current = null;
       setPosCart([]);
       setLastCreatedSale({ sale: finalSale, items: newItems });
+
+      // Si el carrito venia de una nota de entrega o de un pedido, recien ahora se
+      // cierra: la nota queda facturada (repone su stock, que la venta ya desconto) y
+      // el pedido queda cobrado con el numero de la factura.
+      if (cartSource && firebaseUser) {
+        if (cartSource.kind === 'delivery') {
+          const note = state.deliveryNotes.find((n) => n.id === cartSource.id);
+          const noteItems = state.deliveryNoteItems.filter((i) => i.deliveryNoteId === cartSource.id);
+          if (note) {
+            try {
+              await invoiceDeliveryNoteAtomically(firebaseUser.uid, note, noteItems, state.products);
+              setState((prev) => ({
+                ...prev,
+                products: restoreProductsStock(prev.products, noteItems),
+                deliveryNotes: prev.deliveryNotes.map((n) =>
+                  n.id === cartSource.id ? { ...n, status: 'FACTURADO' } : n
+                ),
+              }));
+            } catch (err) {
+              notify(
+                'Nota sin cerrar',
+                `La venta quedó, pero la nota ${note.noteNumber} no se pudo marcar facturada: ${
+                  err instanceof Error ? err.message : 'error de sincronización'
+                }`,
+                'warning'
+              );
+            }
+          }
+        } else {
+          const order = orders.find((o) => o.id === cartSource.id);
+          const facturaId = finalSale.cloudId || sCloudId;
+          if (order?.cloudId) {
+            const linked = await linkOrderToSale(firebaseUser.uid, order.cloudId, facturaId).catch((err) => ({
+              ok: false,
+              error: err instanceof Error ? err.message : 'error de sincronización',
+            }));
+            if (!linked.ok) notify('Pedido sin vincular', linked.error || 'No se pudo guardar el vínculo con la factura.', 'warning');
+          }
+          setOrders((prev) =>
+            prev.map((o) =>
+              o.id === cartSource.id
+                ? { ...o, paymentStatus: 'COBRADO', saleCloudId: facturaId, invoicedAtMs: Date.now() }
+                : o
+            )
+          );
+        }
+      }
 
       if (state.settings.imprentaDigital?.enabled) {
         const settingsSnapshot = state.settings;
@@ -2034,9 +2169,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       firebaseUser,
       isDailyInvoiceLimitReached,
       notify,
+      orders,
       posCart,
       refreshLiveInventoryFromSupabase,
       state.customers,
+      state.deliveryNoteItems,
+      state.deliveryNotes,
       state.products,
       state.saleItems,
       state.sales,
@@ -2434,10 +2572,13 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       const items = state.deliveryNoteItems.filter((i) => i.deliveryNoteId === noteId);
-      const restoredProducts = restoreProductsStock(state.products, items);
+      if (posCartSourceRef.current && posCartSourceRef.current.kind !== 'delivery') {
+        notify('Hay un pedido en la caja', 'Cobra o vacía el carrito actual antes de cargar una nota.', 'warning');
+        return;
+      }
       const cart: CartItem[] = [];
       for (const it of items) {
-        const prod = restoredProducts.find((p) => p.id === it.productId);
+        const prod = state.products.find((p) => p.id === it.productId);
         if (prod) {
           cart.push({
             product: prod,
@@ -2446,29 +2587,23 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         }
       }
-      setPosCart(cart);
-      setState((prev) => ({
-        ...prev,
-        products: restoreProductsStock(prev.products, items),
-        deliveryNotes: prev.deliveryNotes.map((n) => (n.id === noteId ? { ...n, status: 'FACTURADO' } : n)),
-      }));
-      if (firebaseUser) {
-        void invoiceDeliveryNoteAtomically(firebaseUser.uid, note, items, state.products).catch((err) => {
-          notify(
-            'Error sincronizando nota facturada',
-            err instanceof Error ? err.message : 'No se pudo reponer stock en Firestore.',
-            'warning'
-          );
-        });
+      if (cart.length === 0) {
+        notify('Sin productos', 'No se encontraron los artículos de la nota en el inventario.', 'warning');
+        return;
       }
+      // La nota NO se toca aca: sigue ENTREGADO y su stock sigue descontado.
+      // Si el cajero abandona el carrito, no queda nada a medias. La nota se marca
+      // facturada y repone su stock cuando la factura existe (processSale).
+      posCartSourceRef.current = { kind: 'delivery', id: noteId, cloudId: note.cloudId };
+      setPosCart(cart);
       setActiveRouteState('pos');
       notify(
-        'Cargada en Facturación',
-        'Stock de la nota repuesto temporalmente; se descontará al emitir la factura en POS.',
+        'Nota cargada en Facturación',
+        `Los artículos de ${note.noteNumber} están en el carrito. La nota se marca facturada al emitir la factura.`,
         'success'
       );
     },
-    [firebaseUser, notify, state.deliveryNoteItems, state.deliveryNotes, state.products]
+    [notify, state.deliveryNoteItems, state.deliveryNotes, state.products]
   );
 
   const saveProduct = useCallback(
@@ -4004,6 +4139,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         cashierName: currentUser?.username || 'Sistema',
         deviceId: getOrCreateLocalDeviceId(),
         createdAtMs: now,
+        syncStatus: 'PENDIENTE_DE_NUBE',
       };
       const newItems: OrderItem[] = input.items.map((it, idx) => ({
         id: Date.now() + idx,
@@ -4023,8 +4159,33 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (firebaseUser) {
         try {
           await recordOrderAtomically(firebaseUser.uid, newOrder, newItems, state.products);
+          setOrders((prev) =>
+            prev.map((o) => (o.id === newOrder.id ? { ...o, syncStatus: 'SINCRONIZADO' } : o))
+          );
         } catch (err) {
-          notify('Pedido Guardado Localmente', `Sin sincronizar con Firestore: ${err instanceof Error ? err.message : 'red'}`, 'warning');
+          // El pedido no se pierde: queda en la cola de este equipo y se reintenta solo.
+          const queue = loadPendingCloudOrders(firebaseUser.uid);
+          if (!queue.some((q) => q.cloudId === oCloudId)) {
+            savePendingCloudOrders(firebaseUser.uid, [
+              ...queue,
+              { cloudId: oCloudId, order: newOrder, items: newItems },
+            ]);
+          }
+          if (err instanceof MissingCatalogStoreError) {
+            notify(
+              'Pedido sin tienda',
+              'Esta cuenta no tiene tienda creada, así que el pedido no llegó a la nube. Queda guardado en este equipo y se reintenta solo; crea la tienda en SmartList286 para que suba.',
+              'warning'
+            );
+          } else {
+            notify(
+              'Pedido en cola',
+              `No se pudo subir ahora (${
+                err instanceof Error ? err.message : 'sin conexión'
+              }). Queda en este equipo y se reintenta solo.`,
+              'warning'
+            );
+          }
           return true;
         }
       }
@@ -4075,6 +4236,28 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const collectOrderIntoPos = useCallback(
     async (order: Order) => {
+      // Un pedido ya cobrado no se vuelve a cargar: asi no se cobra dos veces.
+      if (order.saleCloudId) {
+        notify(
+          'Pedido ya cobrado',
+          `El pedido #${order.orderNumber} ya tiene factura. Anula esa venta si necesitas corregirlo.`,
+          'info'
+        );
+        return;
+      }
+      if (order.paymentStatus === 'COBRADO') {
+        notify(
+          'Pedido ya cobrado',
+          `El pedido #${order.orderNumber} figura cobrado en este equipo. Revisa Facturas antes de cobrarlo otra vez.`,
+          'warning'
+        );
+        return;
+      }
+      if (posCartSourceRef.current && posCartSourceRef.current.kind === 'order' && posCartSourceRef.current.id === order.id) {
+        setActiveRouteState('pos');
+        notify('Pedido ya en la caja', `El pedido #${order.orderNumber} ya está en el carrito.`, 'info');
+        return;
+      }
       const items = orderItems.filter(
         (i) => (order.cloudId && i.orderCloudId === order.cloudId) || (order.id > 0 && i.orderId === order.id)
       );
@@ -4095,12 +4278,17 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notify('Sin Productos', 'No se encontraron los artículos del pedido en el inventario local.', 'warning');
         return;
       }
+      // Se marca como cobrado solo cuando la factura existe (processSale).
+      posCartSourceRef.current = { kind: 'order', id: order.id, cloudId: order.cloudId };
       setPosCart(cart);
-      await transitionOrderStatus(order, { paymentStatus: 'COBRADO' });
       setActiveRouteState('pos');
-      notify('Pedido Cargado en Caja', `Pedido #${order.orderNumber} listo para cobrar en POS.`, 'success');
+      notify(
+        'Pedido Cargado en Caja',
+        `Pedido #${order.orderNumber} listo para cobrar. Se marcará cobrado al emitir la factura.`,
+        'success'
+      );
     },
-    [notify, orderItems, state.products, transitionOrderStatus]
+    [notify, orderItems, state.products]
   );
 
   const sendAssistantMessage = useCallback(

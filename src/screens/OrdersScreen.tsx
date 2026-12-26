@@ -266,6 +266,11 @@ export const OrdersScreen: React.FC = () => {
                         >
                           {order.paymentStatus === 'COBRADO' ? 'COBRADO' : 'POR COBRAR'}
                         </span>
+                        {order.syncStatus === 'PENDIENTE_DE_NUBE' && (
+                          <span className="rounded-lg bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                            EN COLA
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 text-xs font-bold">{order.customerName}</p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">

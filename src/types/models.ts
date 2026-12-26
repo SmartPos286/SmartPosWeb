@@ -437,6 +437,10 @@ export interface Order {
   updatedAtMs?: number;
   readyNotifiedAtMs?: number;
   linkedSaleId?: number;
+  /** Factura (venta) que cobro este pedido, guardada en pedidos.factura_id. */
+  saleCloudId?: string;
+  invoicedAtMs?: number;
+  syncStatus?: 'SINCRONIZADO' | 'PENDIENTE_DE_NUBE';
 }
 
 export interface OrderItem {
