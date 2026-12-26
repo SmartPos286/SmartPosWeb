@@ -357,7 +357,13 @@ export const InventoryScreen: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => deleteProduct(p.id)}
+                      onClick={() => {
+                        const ok = window.confirm(
+                          `¿Eliminar "${p.name}"?\n\nSe borra del inventario y de la nube, y no se puede deshacer.`
+                        );
+                        if (ok) void deleteProduct(p.id);
+                      }}
+                      title="Eliminar producto"
                       className="rounded-lg p-1.5 text-rose-500 hover:bg-rose-500/10"
                     >
                       <Trash2 className="h-4 w-4" />

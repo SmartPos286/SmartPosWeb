@@ -914,7 +914,7 @@ async function renderDeliveryNote(
   ctx.fillText(useBs ? `Bs. ${money(totalBs)}` : `USD ${money(note.totalEstimatedUsd)}`, boxX + boxW - 12, barTop + 25);
 
   // Signatures
-  let sy = barTop + 38 + 60;
+  const sy = barTop + 38 + 60;
   ctx.strokeStyle = INK;
   ctx.lineWidth = 1.2;
   ctx.beginPath();

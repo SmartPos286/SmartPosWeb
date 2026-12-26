@@ -42,6 +42,7 @@ import type {
 import {
   calculateAvailableComboStock,
   calculateCartBreakdown,
+  calculateDivisasDiscountUsd,
   calculateComboCost,
   calculateUnitCommission,
   formatBs,
@@ -62,6 +63,7 @@ import {
   deleteAccountLicenseAsAdmin,
   deleteEncryptedBackupFromSupabase as deleteEncryptedBackupFromFirestore,
   deletePosUserFromSupabase,
+  deleteProductFromSupabase,
   deleteWorkspaceBackupFromSupabase as deleteWorkspaceBackupFromFirebase,
   DuplicateSupabaseProductError,
   evaluateLicenseAccess,
@@ -93,6 +95,7 @@ import {
   syncWorkspaceToSupabase as syncWorkspaceToFirebase,
   testSupabaseConnection as testConnection,
   updateOrderStatusAtomically,
+  updateSaleFiscalCloud,
   updateSaleCreditOrWithholdingCloud,
   upsertAccountLicenseAsAdmin,
   upsertCompanyProfileToSupabase,
@@ -417,7 +420,7 @@ interface PosContextValue {
 
   // Inventory
   saveProduct: (product: Omit<Product, 'id'> & { id?: number }) => { ok: boolean; product?: Product; error?: string };
-  deleteProduct: (productId: number) => void;
+  deleteProduct: (productId: number) => Promise<boolean>;
   importCsvProducts: (rows: ParsedCsvProductRow[]) => number;
   applyInventoryCategoryUpdates: (updates: Array<{ id: number; category: string; suggestedName?: string }>) => number;
 
@@ -1169,6 +1172,53 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [firebaseUser, licenseAccessState]);
 
+  // Reintento de facturas fiscales que quedaron pendientes o fallidas. Se vuelven a
+  // emitir con el mismo numero reservado (o con uno nuevo si nunca lo tuvieron),
+  // y el resultado se guarda en la venta de la nube para que no se pierda.
+  const fiscalRetryRef = useRef<Set<number>>(new Set());
+  useEffect(() => {
+    if (!firebaseUser || licenseAccessState !== 'GRANTED') return;
+    if (!state.settings.imprentaDigital?.enabled) return;
+    const pendientes = state.sales.filter(
+      (s) => (s.fiscalStatus === 'PENDIENTE' || s.fiscalStatus === 'FALLIDA') && !fiscalRetryRef.current.has(s.id)
+    );
+    if (pendientes.length === 0) return;
+    const settingsSnapshot = state.settings;
+    const saleItemsSnapshot = state.saleItems;
+    const uid = firebaseUser.uid;
+    pendientes.slice(0, 5).forEach((sale) => {
+      fiscalRetryRef.current.add(sale.id);
+      const items = saleItemsSnapshot.filter((i) => i.saleId === sale.id);
+      void emitFiscalSale({ settings: settingsSnapshot, sale, items })
+        .then((result) => {
+          if (result.status === 'OFF') return;
+          setState((prev) => ({
+            ...prev,
+            sales: prev.sales.map((s) => (s.id === result.sale.id ? result.sale : s)),
+          }));
+          if (sale.cloudId) {
+            void updateSaleFiscalCloud(uid, sale.cloudId, {
+              fiscalStatus: result.sale.fiscalStatus || 'PENDIENTE',
+              fiscalDocNumber: result.sale.fiscalDocNumber,
+              fiscalError: result.sale.fiscalError,
+            }).catch(() => undefined);
+          }
+          if (result.status === 'EMITIDA') {
+            setToasts((prev) => [
+              ...prev.slice(-3),
+              {
+                id: `fiscal-${result.sale.id}-${Date.now()}`,
+                title: 'Factura fiscal emitida',
+                message: `Documento ${result.sale.fiscalDocNumber} (reintento).`,
+                type: 'success',
+              },
+            ]);
+          }
+        })
+        .catch(() => undefined);
+    });
+  }, [firebaseUser, licenseAccessState, state.saleItems, state.sales, state.settings]);
+
   // Primera subida de lo que la web tenia guardado solo en el navegador.
   // Corre una vez por cuenta, cuando la primera carga desde Supabase ya trajo
   // los cloudId, y usa ignoreDuplicates: nunca pisa una fila que ya esta en la nube.
@@ -1793,8 +1843,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // No confundir con el IGTF, que es un impuesto del 3% y se SUMA.
       const divisasDiscountPct = Math.max(0, Math.min(100, Number(state.settings.divisasDiscountPct) || 0));
       const pagaEnDivisas = input.paymentCashUsd > 0.001;
-      const divisasDiscountUsd = pagaEnDivisas && divisasDiscountPct > 0
-        ? round2(breakdown.subtotalWithIvaUsd * (divisasDiscountPct / 100))
+      const divisasDiscountUsd = pagaEnDivisas
+        ? calculateDivisasDiscountUsd(breakdown.subtotalWithIvaUsd, divisasDiscountPct)
         : 0;
       const totalUsd = round2(breakdown.subtotalWithIvaUsd - divisasDiscountUsd + igtfUsd);
       const totalBs = round2(totalUsd * rate);
@@ -1950,10 +2000,18 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...prev,
               sales: prev.sales.map((s) => (s.id === result.sale.id ? result.sale : s)),
             }));
+            // El numero fiscal y su estado se guardan en la venta de la nube: sin esto
+            // otro equipo (o el mismo, al recargar) ve la factura sin numero.
+            if (firebaseUser) {
+              void updateSaleFiscalCloud(firebaseUser.uid, finalSale.cloudId || sCloudId, {
+                fiscalStatus: result.sale.fiscalStatus || 'PENDIENTE',
+                fiscalDocNumber: result.sale.fiscalDocNumber,
+                fiscalError: result.sale.fiscalError,
+              }).catch(() => undefined);
+            }
             if (result.status === 'EMITIDA') {
               notify('Factura fiscal emitida', `Documento ${result.sale.fiscalDocNumber}`, 'success');
-            } else {
-              notify(
+            } else {              notify(
                 result.status === 'PENDIENTE' ? 'Factura fiscal pendiente' : 'Factura fiscal fallida',
                 result.error || 'Revisa la configuración de la Imprenta Digital.',
                 result.status === 'PENDIENTE' ? 'warning' : 'error'
@@ -2477,14 +2535,31 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const deleteProduct = useCallback(
-    (productId: number) => {
+    async (productId: number) => {
+      const product = state.products.find((p) => p.id === productId);
+      if (!product) return false;
+      // Se borra primero en la nube: si falla, el producto se queda y se avisa.
+      // Asi no vuelve a aparecer en el siguiente cambio de inventario.
+      if (firebaseUser) {
+        try {
+          await deleteProductFromSupabase(firebaseUser.uid, product);
+        } catch (err) {
+          notify(
+            'No se pudo eliminar',
+            `El producto sigue en la nube: ${err instanceof Error ? err.message : 'error de sincronización'}`,
+            'error'
+          );
+          return false;
+        }
+      }
       setState((prev) => ({
         ...prev,
         products: prev.products.filter((p) => p.id !== productId),
       }));
-      notify('Producto Eliminado', 'El artículo fue removido del inventario.', 'info');
+      notify('Producto Eliminado', 'El artículo se borró del inventario y de la nube.', 'info');
+      return true;
     },
-    [notify]
+    [firebaseUser, notify, state.products]
   );
 
   const importCsvProducts = useCallback(

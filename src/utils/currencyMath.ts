@@ -5,6 +5,27 @@ export function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+/**
+ * Descuento por pagar en divisas: es un descuento que se RESTA del subtotal con IVA,
+ * no un impuesto. Vive aqui para que la pantalla de cobro y el registro de la venta
+ * hagan exactamente la misma cuenta y el cajero cobre lo que queda registrado.
+ */
+export function calculateDivisasDiscountUsd(subtotalWithIvaUsd: number, pct: number): number {
+  const cleanPct = Math.max(0, Math.min(100, Number(pct) || 0));
+  const base = Math.max(0, Number(subtotalWithIvaUsd) || 0);
+  if (cleanPct <= 0) return 0;
+  return round2(base * (cleanPct / 100));
+}
+
+/**
+ * Efectivo en divisas que cubre el total cuando hay descuento por divisas:
+ * efectivo = (subtotal - descuento) + 3% de IGTF sobre ese mismo efectivo.
+ */
+export function cashNeededForDivisasTotal(subtotalWithIvaUsd: number, pct: number): number {
+  const neto = Math.max(0, subtotalWithIvaUsd - calculateDivisasDiscountUsd(subtotalWithIvaUsd, pct));
+  return round2(neto / 0.97);
+}
+
 export function round4(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.round((value + Number.EPSILON) * 10000) / 10000;

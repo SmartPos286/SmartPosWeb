@@ -20,6 +20,8 @@ import { usePos } from '../context/PosContext';
 import type { CartItem, Product } from '../types/models';
 import {
   calculateCartBreakdown,
+  calculateDivisasDiscountUsd,
+  cashNeededForDivisasTotal,
   formatBs,
   formatQty,
   formatUsd,
@@ -106,10 +108,18 @@ export const PosScreen: React.FC = () => {
   const creditVal = Math.max(0, Number(payCreditUsd) || 0);
 
   const igtfUsd = cashVal > 0.001 ? round2(cashVal * 0.03) : 0;
-  const totalWithIgtfUsd = round2(breakdown.subtotalWithIvaUsd + igtfUsd);
+  // Descuento por pagar en divisas: se RESTA del subtotal. Es la misma cuenta que
+  // hace processSale al guardar, para que la caja cobre y registre el mismo monto.
+  const divisasDiscountPct = Math.max(0, Math.min(100, Number(state.settings.divisasDiscountPct) || 0));
+  const pagaEnDivisas = cashVal > 0.001;
+  const divisasDiscountUsd = pagaEnDivisas
+    ? calculateDivisasDiscountUsd(breakdown.subtotalWithIvaUsd, divisasDiscountPct)
+    : 0;
+  const totalWithIgtfUsd = round2(breakdown.subtotalWithIvaUsd - divisasDiscountUsd + igtfUsd);
   const totalWithIgtfBs = round2(totalWithIgtfUsd * rate);
   const totalPaidUsd = round2(cashVal + mobileUsd + cardUsd + casheaVal + creditVal);
   const remainingUsd = round2(totalWithIgtfUsd - totalPaidUsd);
+  const cashParaTodo = cashNeededForDivisasTotal(breakdown.subtotalWithIvaUsd, divisasDiscountPct);
 
   const openCheckout = () => {
     if (posCart.length === 0) return;
@@ -559,7 +569,7 @@ export const PosScreen: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    setPayCashUsd(breakdown.subtotalWithIvaUsd.toFixed(2));
+                    setPayCashUsd(cashParaTodo.toFixed(2));
                     setPayMobileBs('');
                     setPayCardBs('');
                     setPayCasheaUsd('');
@@ -718,6 +728,12 @@ export const PosScreen: React.FC = () => {
                   <span>Subtotal + IVA:</span>
                   <span className="font-mono-num font-bold">{formatUsd(breakdown.subtotalWithIvaUsd)}</span>
                 </div>
+                {divisasDiscountUsd > 0 && (
+                  <div className="flex justify-between text-emerald-600 dark:text-emerald-300">
+                    <span>Descuento pago en divisas ({divisasDiscountPct}%):</span>
+                    <span className="font-mono-num font-bold">-{formatUsd(divisasDiscountUsd)}</span>
+                  </div>
+                )}
                 {igtfUsd > 0 && (
                   <div className="flex justify-between text-amber-600 dark:text-amber-300">
                     <span>IGTF (3% sobre Efectivo $):</span>

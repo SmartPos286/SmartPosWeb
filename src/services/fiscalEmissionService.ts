@@ -88,8 +88,11 @@ export async function emitFiscalSale(params: {
   }
 
   const ownerEmail = params.ownerEmail || (await resolveOwnerEmail());
-  const numero = await nextFiscalNumber(ownerEmail);
-  if (numero === null) {
+  // Si la venta ya trae un numero reservado de un intento anterior, se reusa:
+  // el contador no se consume otra vez y el documento conserva su numero.
+  const numeroPrevio = String(sale.fiscalDocNumber || '').replace(/\D/g, '');
+  const numero = numeroPrevio ? Number(numeroPrevio) : await nextFiscalNumber(ownerEmail);
+  if (numero === null || !Number.isFinite(numero) || numero <= 0) {
     return {
       sale: { ...sale, fiscalStatus: 'FALLIDA', fiscalError: 'No se pudo obtener el número de documento fiscal de la cuenta.' },
       status: 'FALLIDA',

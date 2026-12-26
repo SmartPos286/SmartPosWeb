@@ -401,6 +401,9 @@ function mapRowToSale(row: Record<string, any>): Sale {
     retencionIslrPercentage: Number(row.retencionIslrPercentage || 0),
     withholdingVoucherNumber: String(row.withholdingVoucherNumber || ''),
     withholdingStatus: (row.withholdingStatus as Sale['withholdingStatus']) || 'SIN_RETENCION',
+    fiscalStatus: (row.fiscalStatus as Sale['fiscalStatus']) || undefined,
+    fiscalDocNumber: String(row.fiscalDocNumber || '') || undefined,
+    fiscalError: String(row.fiscalError || '') || undefined,
   };
 }
 
@@ -1809,6 +1812,33 @@ export async function syncAiBatchInventoryUpdates(
       await adjustProductStockAtomic(owner, cloudId, u.stockDelta);
     }
   }
+}
+
+export async function updateSaleFiscalCloud(
+  uid: string,
+  saleCloudId: string,
+  patch: { fiscalStatus: 'PENDIENTE' | 'EMITIDA' | 'FALLIDA'; fiscalDocNumber?: string; fiscalError?: string }
+): Promise<void> {
+  const client = requireSupabaseClient();
+  const owner = await resolveOwnerContext(uid);
+  const dbPatch: Record<string, unknown> = {
+    updatedAt: new Date().toISOString(),
+    fiscalStatus: patch.fiscalStatus,
+  };
+  if (patch.fiscalDocNumber !== undefined) dbPatch.fiscalDocNumber = patch.fiscalDocNumber;
+  let query = client.from('pos_sales').update(dbPatch).eq('id', saleCloudId);
+  if (owner.email) query = query.eq('ownerEmail', owner.email);
+  await query;
+}
+
+export async function deleteProductFromSupabase(uid: string, product: Product): Promise<void> {
+  const client = requireSupabaseClient();
+  const owner = await resolveOwnerContext(uid);
+  const targetId = product.cloudId || (await productDocId(product.code, product.name));
+  let query = client.from('pos_products').delete().eq('id', targetId);
+  if (owner.email) query = query.eq('ownerEmail', owner.email);
+  const { error } = await query;
+  if (error) throw new Error(error.message);
 }
 
 export async function updateSaleCreditOrWithholdingCloud(
