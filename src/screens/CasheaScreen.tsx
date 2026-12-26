@@ -3,6 +3,7 @@ import { FileText, Plus, QrCode, X } from 'lucide-react';
 import { usePos } from '../context/PosContext';
 import { formatBs, formatDateOnly, formatUsd, round2 } from '../utils/currencyMath';
 import { exportModuleTablePdf } from '../utils/pdfExport';
+import { esVentaActiva } from '../utils/salesState';
 
 export const CasheaScreen: React.FC = () => {
   const { state, addCasheaSettlement, currentUser } = usePos();
@@ -13,7 +14,7 @@ export const CasheaScreen: React.FC = () => {
 
   const rate = state.settings.bcvRate > 0 ? state.settings.bcvRate : 1;
 
-  const casheaSales = state.sales.filter((s) => s.status !== 'DEVUELTA' && s.paymentCasheaUsd > 0.001);
+  const casheaSales = state.sales.filter((s) => esVentaActiva(s) && s.paymentCasheaUsd > 0.001);
   const totalSoldCasheaUsd = round2(casheaSales.reduce((s, x) => s + x.paymentCasheaUsd, 0));
   const totalSettledGrossUsd = round2(state.casheaSettlements.reduce((s, c) => s + c.grossAmountUsd, 0));
   const totalNetReceivedUsd = round2(state.casheaSettlements.reduce((s, c) => s + c.netReceivedUsd, 0));

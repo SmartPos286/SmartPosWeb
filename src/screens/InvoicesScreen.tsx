@@ -5,6 +5,7 @@ import { PrintTicketModal, type PrintableDocument } from '../components/PrintTic
 import { usePos } from '../context/PosContext';
 import { formatBs, formatDateTime, formatUsd, round2 } from '../utils/currencyMath';
 import { exportModuleTablePdf } from '../utils/pdfExport';
+import { esVentaActiva, esVentaAnulada, estadoVenta } from '../utils/salesState';
 
 export const InvoicesScreen: React.FC = () => {
   const {
@@ -41,7 +42,7 @@ export const InvoicesScreen: React.FC = () => {
 
   const pendingReceivables = round2(
     state.sales
-      .filter((s) => s.status !== 'DEVUELTA' && s.paymentCreditUsd > 0 && !s.isCreditPaid)
+      .filter((s) => esVentaActiva(s) && s.paymentCreditUsd > 0 && !s.isCreditPaid)
       .reduce((acc, s) => acc + Math.max(0, s.paymentCreditUsd - s.creditPaidAmountUsd), 0)
   );
 
@@ -101,7 +102,7 @@ export const InvoicesScreen: React.FC = () => {
             type="button"
             onClick={() => {
               if (tab === 'facturas') {
-                const activeSales = filteredSales.filter((s) => s.status !== 'DEVUELTA');
+                const activeSales = filteredSales.filter((s) => esVentaActiva(s));
                 const returnedCount = filteredSales.length - activeSales.length;
                 const total = round2(activeSales.reduce((s, x) => s + x.totalUsd, 0));
                 exportModuleTablePdf({
@@ -115,7 +116,7 @@ export const InvoicesScreen: React.FC = () => {
                     s.customerName,
                     s.customerDocument,
                     s.cashierName,
-                    s.status === 'DEVUELTA' ? 'DEVUELTA' : 'ACTIVA',
+                    estadoVenta(s),
                     formatUsd(s.totalUsd),
                     formatBs(s.totalBs),
                   ]),
@@ -192,11 +193,12 @@ export const InvoicesScreen: React.FC = () => {
               filteredSales.map((s) => {
                 const items = state.saleItems.filter((i) => i.saleId === s.id);
                 const isReturned = s.status === 'DEVUELTA';
+                const isAnulada = esVentaAnulada(s);
                 return (
                   <div
                     key={s.id}
                     className={`rounded-2xl border p-4 shadow-sm ${
-                      isReturned
+                      isReturned || isAnulada
                         ? 'border-amber-500/40 bg-amber-500/5 dark:border-amber-500/40 dark:bg-[#1E2D48]/90'
                         : 'border-slate-300/60 bg-white/95 dark:border-slate-700 dark:bg-[#1E2D48]'
                     }`}
@@ -212,12 +214,17 @@ export const InvoicesScreen: React.FC = () => {
                             <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-bold dark:bg-[#283A5A]">
                               Caja {s.cashRegisterNumber} • {s.cashierName}
                             </span>
+                            {isAnulada && (
+                              <span className="rounded bg-rose-500/15 px-2 py-0.5 text-[10px] font-extrabold text-rose-500">
+                                ANULADA
+                              </span>
+                            )}
                             {isReturned && (
                               <span className="rounded bg-rose-500/15 px-2 py-0.5 text-[10px] font-extrabold text-rose-500">
                                 DEVOLUCIÓN EMITIDA
                               </span>
                             )}
-                            {!isReturned && s.paymentCreditUsd > 0 && !s.isCreditPaid && (
+                            {!isReturned && !isAnulada && s.paymentCreditUsd > 0 && !s.isCreditPaid && (
                               <span className="rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-300">
                                 CRÉDITO PENDIENTE
                               </span>
@@ -230,6 +237,11 @@ export const InvoicesScreen: React.FC = () => {
                             {items.length} renglón(es) • Tasa BCV: Bs. {s.rateBcv.toFixed(2)}
                             {s.igtfUsd > 0 ? ` • IGTF: ${formatUsd(s.igtfUsd)}` : ''}
                           </p>
+                          {isAnulada && (
+                            <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                              Anulada desde la caja: no suma en totales, cierre ni cobranza.
+                            </p>
+                          )}
                           {isReturned && (
                             <p className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
                               Devolución registrada{s.returnedAt ? ` el ${formatDateTime(s.returnedAt)}` : ''}

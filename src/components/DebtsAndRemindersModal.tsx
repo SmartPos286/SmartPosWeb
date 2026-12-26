@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AlertCircle, CheckCircle2, CreditCard, Users, X } from 'lucide-react';
 import { usePos } from '../context/PosContext';
 import { formatDateOnly, formatUsd, round2 } from '../utils/currencyMath';
+import { esVentaActiva } from '../utils/salesState';
 
 export const DebtsAndRemindersModal: React.FC = () => {
   const {
@@ -18,7 +19,7 @@ export const DebtsAndRemindersModal: React.FC = () => {
   if (!isDebtsOpen) return null;
 
   const pendingSales = state.sales.filter(
-    (s) => s.status !== 'DEVUELTA' && s.paymentCreditUsd > 0.001 && !s.isCreditPaid
+    (s) => esVentaActiva(s) && s.paymentCreditUsd > 0.001 && !s.isCreditPaid
   );
   const pendingPurchases = state.purchaseInvoices.filter((p) => !p.isPaid);
   const totalReceivable = round2(

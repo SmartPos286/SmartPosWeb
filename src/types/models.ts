@@ -116,6 +116,8 @@ export interface Sale {
   withholdingVoucherNumber: string;
   withholdingStatus: 'SIN_RETENCION' | 'PENDIENTE_COMPROBANTE' | 'COMPROBANTE_RECIBIDO';
   status?: 'ACTIVA' | 'DEVUELTA';
+  /** Anulada desde la app (pos_sales.anulada). No cuenta dinero. */
+  anulada?: boolean;
   returnedAt?: number;
   returnedBy?: string;
   returnReason?: string;

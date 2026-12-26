@@ -3,6 +3,7 @@ import { Award, DollarSign, FileText, Printer, TrendingUp, Users } from 'lucide-
 import { usePos } from '../context/PosContext';
 import { formatBs, formatQty, formatUsd, round2 } from '../utils/currencyMath';
 import { exportModuleTablePdf } from '../utils/pdfExport';
+import { esVentaActiva } from '../utils/salesState';
 
 export const DashboardScreen: React.FC = () => {
   const { state } = usePos();
@@ -21,7 +22,7 @@ export const DashboardScreen: React.FC = () => {
     [monthStart, state.sales]
   );
   const monthSales = useMemo(
-    () => allMonthSales.filter((s) => s.status !== 'DEVUELTA'),
+    () => allMonthSales.filter((s) => esVentaActiva(s)),
     [allMonthSales]
   );
   const returnedMonthCount = allMonthSales.length - monthSales.length;

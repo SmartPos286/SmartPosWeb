@@ -99,6 +99,8 @@ const ORDER_STATUS_FROM_DB: Record<string, OrderStatus> = {
   en_revision: 'EN_REVISION',
   entregado: 'ENTREGADO',
   cancelado: 'CANCELADO',
+  anulado: 'CANCELADO',
+  ANULADO: 'CANCELADO',
   listo: 'ENTREGADO',
   PENDIENTE: 'PENDIENTE',
   EN_REVISION: 'EN_REVISION',
@@ -404,6 +406,7 @@ function mapRowToSale(row: Record<string, any>): Sale {
     fiscalStatus: (row.fiscalStatus as Sale['fiscalStatus']) || undefined,
     fiscalDocNumber: String(row.fiscalDocNumber || '') || undefined,
     fiscalError: String(row.fiscalError || '') || undefined,
+    anulada: Boolean(row.anulada),
   };
 }
 

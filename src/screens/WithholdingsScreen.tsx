@@ -3,6 +3,7 @@ import { CheckCircle2, FileCheck2, FileText } from 'lucide-react';
 import { usePos } from '../context/PosContext';
 import { formatDateOnly, formatDateTime, formatUsd, round2 } from '../utils/currencyMath';
 import { exportModuleTablePdf } from '../utils/pdfExport';
+import { esVentaActiva } from '../utils/salesState';
 
 export const WithholdingsScreen: React.FC = () => {
   const { state, updateSaleWithholdingVoucher, updatePurchaseWithholdingVoucher } = usePos();
@@ -12,7 +13,7 @@ export const WithholdingsScreen: React.FC = () => {
   const [voucherInput, setVoucherInput] = useState('');
 
   const retainedSales = state.sales.filter(
-    (s) => s.status !== 'DEVUELTA' && (s.retencionIvaUsd > 0.001 || s.retencionIslrUsd > 0.001)
+    (s) => esVentaActiva(s) && (s.retencionIvaUsd > 0.001 || s.retencionIslrUsd > 0.001)
   );
   const retainedPurchases = state.purchaseInvoices.filter(
     (p) => p.retencionIvaUsd > 0.001 || p.retencionIslrUsd > 0.001

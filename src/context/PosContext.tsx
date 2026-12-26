@@ -151,6 +151,7 @@ import {
   type DriveFileMeta,
 } from '../utils/googleDriveBackup';
 import { exportDatabaseToSql, importDatabaseFromSql } from '../utils/sqlBackup';
+import { esVentaActiva } from '../utils/salesState';
 
 const STORAGE_KEY_PREFIX = 'smartpos286_store_v1_';
 const PENDING_CLOUD_SALES_KEY_PREFIX = 'smartpos286_pending_cloud_sales_v1_';
@@ -1463,7 +1464,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const todaySalesCount = useMemo(() => {
     const start = new Date();
     start.setHours(0, 0, 0, 0);
-    return state.sales.filter((s) => s.timestamp >= start.getTime() && s.status !== 'DEVUELTA').length;
+    return state.sales.filter((s) => s.timestamp >= start.getTime() && esVentaActiva(s)).length;
   }, [state.sales]);
 
   // Límite diario interoperable con Android: ventas + notas de entrega + presupuestos del día
@@ -1471,7 +1472,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const start = new Date();
     start.setHours(0, 0, 0, 0);
     const startMs = start.getTime();
-    const sCount = state.sales.filter((s) => s.timestamp >= startMs && s.status !== 'DEVUELTA').length;
+    const sCount = state.sales.filter((s) => s.timestamp >= startMs && esVentaActiva(s)).length;
     const dnCount = state.deliveryNotes.filter((n) => n.timestamp >= startMs && n.status !== 'ANULADO').length;
     const qCount = state.quotes.filter((q) => q.timestamp >= startMs && q.status !== 'ANULADO').length;
     return sCount + dnCount + qCount;
@@ -2189,7 +2190,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const returnSale = useCallback(
     (saleId: number, reason: string) => {
       const sale = state.sales.find((s) => s.id === saleId);
-      if (!sale || sale.status === 'DEVUELTA') return;
+      if (!sale || !esVentaActiva(sale)) return;
       const items = state.saleItems.filter((i) => i.saleId === saleId);
       const cleanReason = reason.trim() || 'Devolución de mercancía';
       const now = Date.now();
@@ -4375,11 +4376,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // Build rich live business snapshot for server-side Gemini
       const startOfDay = new Date();
       startOfDay.setHours(0, 0, 0, 0);
-      const todaySales = state.sales.filter((s) => s.timestamp >= startOfDay.getTime() && s.status !== 'DEVUELTA');
+      const todaySales = state.sales.filter((s) => s.timestamp >= startOfDay.getTime() && esVentaActiva(s));
       const todayTotalUsd = round2(todaySales.reduce((acc, s) => acc + s.totalUsd, 0));
       const pendingCreditUsd = round2(
         state.sales
-          .filter((s) => s.status !== 'DEVUELTA' && s.paymentCreditUsd > 0 && !s.isCreditPaid)
+          .filter((s) => esVentaActiva(s) && s.paymentCreditUsd > 0 && !s.isCreditPaid)
           .reduce((acc, s) => acc + (s.paymentCreditUsd - s.creditPaidAmountUsd), 0)
       );
 

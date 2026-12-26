@@ -14,6 +14,7 @@ import type {
 } from '../types/models';
 import { normalizeVenezuelanPhone } from './canonicalIds';
 import { formatDateOnly, formatDateTime, formatDateTimeWithSeconds, formatQty, round2 } from './currencyMath';
+import { esVentaActiva, estadoVenta } from './salesState';
 
 function csvCell(v: string | number): string {
   const s = String(v ?? '');
@@ -47,7 +48,7 @@ export function generateAccountingLedgerCsv(params: {
   let totalIvaSalesBs = 0;
   for (const s of sales) {
     const r = s.rateBcv > 0 ? s.rateBcv : rateDefault;
-    const isReturned = s.status === 'DEVUELTA';
+    const isReturned = !esVentaActiva(s);
     const baseTaxBs = round2(s.baseTaxableUsd * r);
     const baseExBs = round2(s.baseExemptUsd * r);
     const ivaBs = round2(s.ivaUsd * r);
@@ -65,7 +66,7 @@ export function generateAccountingLedgerCsv(params: {
         formatDateTime(s.timestamp),
         s.customerName,
         s.customerDocument,
-        isReturned ? `DEVUELTA${s.returnReason ? ` (${s.returnReason})` : ''}` : 'ACTIVA',
+        `${estadoVenta(s)}${s.status === 'DEVUELTA' && s.returnReason ? ` (${s.returnReason})` : ''}`,
         r.toFixed(2),
         baseTaxBs.toFixed(2),
         baseExBs.toFixed(2),
@@ -246,11 +247,13 @@ export function renderSaleTicketCanvas(params: {
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = sale.status === 'DEVUELTA' ? '#991B1B' : settings.isFiscalMode ? '#065F46' : '#991B1B';
+    ctx.fillStyle = estadoVenta(sale) !== 'ACTIVA' ? '#991B1B' : settings.isFiscalMode ? '#065F46' : '#991B1B';
     ctx.font = 'bold 16px sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(
-      sale.status === 'DEVUELTA'
+      estadoVenta(sale) === 'ANULADA'
+        ? 'ANULADA - REGISTRO HISTÓRICO'
+        : sale.status === 'DEVUELTA'
         ? 'DEVOLUCIÓN EMITIDA - REGISTRO HISTÓRICO'
         : settings.isFiscalMode
           ? `SENIAT - FACTURA FISCAL (${settings.fiscalPrinterBrand || 'FISCAL'})`
@@ -391,7 +394,9 @@ export function renderSaleTicketCanvas(params: {
   ctx.textAlign = 'center';
   ctx.font = `bold ${is80 ? 13 : 11}px monospace`;
   ctx.fillText(
-    sale.status === 'DEVUELTA'
+    estadoVenta(sale) === 'ANULADA'
+      ? 'ANULADA'
+      : sale.status === 'DEVUELTA'
       ? 'DEVOLUCIÓN EMITIDA'
       : settings.isFiscalMode
         ? `SENIAT - FACTURA FISCAL`
@@ -470,7 +475,7 @@ export function buildWhatsAppUrlForSale(settings: StoreSettings, sale: Sale, ite
     `*${settings.storeName || 'SmartPOS286'}*`,
     `RIF: ${settings.storeRif}`,
     `Comprobante N° #${sale.id}`,
-    sale.status === 'DEVUELTA' ? `*ESTADO: DEVOLUCIÓN EMITIDA*` : '',
+    estadoVenta(sale) === 'ANULADA' ? `*ESTADO: ANULADA*` : sale.status === 'DEVUELTA' ? `*ESTADO: DEVOLUCIÓN EMITIDA*` : '',
     sale.status === 'DEVUELTA' && sale.returnReason ? `Motivo devolución: ${sale.returnReason}` : '',
     `Emisión: ${formatDateTimeWithSeconds(sale.timestamp)}`,
     sale.creditDueDate > 0 ? `Vencimiento: ${formatDateOnly(sale.creditDueDate)}` : '',

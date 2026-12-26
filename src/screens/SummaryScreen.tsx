@@ -6,6 +6,7 @@ import { formatBs, formatUsd, round2 } from '../utils/currencyMath';
 import { downloadTextFile } from '../utils/csvInventory';
 import { generateAccountingLedgerCsv } from '../utils/exports';
 import { exportModuleTablePdf } from '../utils/pdfExport';
+import { esVentaActiva } from '../utils/salesState';
 
 export const SummaryScreen: React.FC = () => {
   const { state, currentUser } = usePos();
@@ -27,7 +28,7 @@ export const SummaryScreen: React.FC = () => {
     [bounds.endTs, bounds.startTs, state.sales]
   );
   const sales = useMemo(
-    () => allPeriodSales.filter((s) => s.status !== 'DEVUELTA'),
+    () => allPeriodSales.filter((s) => esVentaActiva(s)),
     [allPeriodSales]
   );
   const returnedCount = allPeriodSales.length - sales.length;

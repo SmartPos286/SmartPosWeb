@@ -4,6 +4,7 @@ import { usePos } from '../context/PosContext';
 import type { Customer } from '../types/models';
 import { formatUsd, round2 } from '../utils/currencyMath';
 import { exportModuleTablePdf } from '../utils/pdfExport';
+import { esVentaActiva } from '../utils/salesState';
 
 export const CustomersScreen: React.FC = () => {
   const { state, saveCustomer, setIsDebtsOpen } = usePos();
@@ -55,7 +56,7 @@ export const CustomersScreen: React.FC = () => {
             onClick={() => {
               const totalDebt = round2(
                 state.sales
-                  .filter((s) => s.status !== 'DEVUELTA' && s.paymentCreditUsd > 0 && !s.isCreditPaid)
+                  .filter((s) => esVentaActiva(s) && s.paymentCreditUsd > 0 && !s.isCreditPaid)
                   .reduce((acc, s) => acc + Math.max(0, s.paymentCreditUsd - s.creditPaidAmountUsd), 0)
               );
               exportModuleTablePdf({
@@ -68,7 +69,7 @@ export const CustomersScreen: React.FC = () => {
                     state.sales
                       .filter(
                         (s) =>
-                          s.status !== 'DEVUELTA' &&
+                          esVentaActiva(s) &&
                           s.customerDocument === c.documentId &&
                           s.paymentCreditUsd > 0 &&
                           !s.isCreditPaid
@@ -144,7 +145,7 @@ export const CustomersScreen: React.FC = () => {
             state.sales
               .filter(
                 (s) =>
-                  s.status !== 'DEVUELTA' &&
+                  esVentaActiva(s) &&
                   s.customerDocument === c.documentId &&
                   s.paymentCreditUsd > 0 &&
                   !s.isCreditPaid

@@ -17,6 +17,7 @@ import {
   shareTicketFiles,
   type TicketFiles,
 } from '../utils/ticketImage';
+import { esVentaAnulada } from '../utils/salesState';
 
 export type PrintableDocument =
   | { type: 'sale'; sale: Sale; items: SaleItem[] }
@@ -226,6 +227,12 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc: docSnap
 
             {doc.type === 'sale' && (
               <>
+                {esVentaAnulada(doc.sale) && (
+                  <div className="my-2 rounded-lg border border-rose-400 bg-rose-50 p-2 text-center text-[11px] font-extrabold text-rose-700">
+                    <p>ANULADA</p>
+                    <p className="font-normal">Anulada desde la caja. No válida para cobro.</p>
+                  </div>
+                )}
                 {doc.sale.status === 'DEVUELTA' && (
                   <div className="my-2 rounded-lg border border-rose-400 bg-rose-50 p-2 text-center text-[11px] font-extrabold text-rose-700">
                     <p>DEVOLUCIÓN EMITIDA</p>
