@@ -101,6 +101,8 @@ const ORDER_STATUS_FROM_DB: Record<string, OrderStatus> = {
   cancelado: 'CANCELADO',
   anulado: 'CANCELADO',
   ANULADO: 'CANCELADO',
+  cobrado: 'ENTREGADO',
+  COBRADO: 'ENTREGADO',
   listo: 'ENTREGADO',
   PENDIENTE: 'PENDIENTE',
   EN_REVISION: 'EN_REVISION',
@@ -470,7 +472,12 @@ function mapPedidoToOrder(row: Record<string, any>, idx: number): { order: Order
     updatedAtMs: createdMs,
     saleCloudId: row.factura_id ? String(row.factura_id) : undefined,
     invoicedAtMs: row.cobrado_en ? isoToMs(row.cobrado_en) : undefined,
-    paymentStatus: row.factura_id ? 'COBRADO' : 'POR_COBRAR',
+    // Un pedido puede venir ya cobrado aunque no tenga factura vinculada (estado
+    // "cobrado" del panel de la tienda): si no, la web lo vuelve a ofrecer para cobrar.
+    paymentStatus:
+      row.factura_id || String(row.estado || '').trim().toLowerCase() === 'cobrado'
+        ? 'COBRADO'
+        : 'POR_COBRAR',
   };
   return { order, items };
 }
