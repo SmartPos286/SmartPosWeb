@@ -22,6 +22,19 @@ const STATUS_BADGE: Record<OrderStatus, string> = {
   CANCELADO: 'bg-rose-500/15 text-rose-700 border-rose-500/40 dark:text-rose-300',
 };
 
+const STATUS_LABEL: Record<OrderStatus, string> = {
+  PENDIENTE: 'Pendiente',
+  EN_REVISION: 'En revisión',
+  ENTREGADO: 'Entregado',
+  CANCELADO: 'Cancelado',
+};
+
+// Un pedido solo se cobra cuando ya se entregó. En revisión (y pendiente) no se
+// ofrece cobrar: primero se entrega y después se pasa por caja.
+function sePuedeCobrar(order: Pick<Order, 'status' | 'paymentStatus'>): boolean {
+  return order.status === 'ENTREGADO' && order.paymentStatus === 'POR_COBRAR';
+}
+
 const ORIGIN_LABEL: Record<OrderOrigin, string> = {
   CAJA: 'Caja',
   CATALOGO: 'Catálogo',
@@ -73,7 +86,7 @@ export const OrdersScreen: React.FC = () => {
       pendiente: orders.filter((o) => o.status === 'PENDIENTE').length,
       revision: orders.filter((o) => o.status === 'EN_REVISION').length,
       entregado: orders.filter((o) => o.status === 'ENTREGADO').length,
-      porCobrar: orders.filter((o) => o.status !== 'CANCELADO' && o.paymentStatus === 'POR_COBRAR').length,
+      porCobrar: orders.filter((o) => sePuedeCobrar(o)).length,
     };
   }, [orders]);
 
@@ -225,7 +238,7 @@ export const OrdersScreen: React.FC = () => {
                 : 'border border-slate-300/70 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200'
             }`}
           >
-            {st === 'ALL' ? `Todos (${counts.total})` : st.replace('_', ' ')}
+            {st === 'ALL' ? `Todos (${counts.total})` : STATUS_LABEL[st]}
           </button>
         ))}
       </div>
@@ -252,7 +265,7 @@ export const OrdersScreen: React.FC = () => {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono-num text-sm font-extrabold">#{order.orderNumber}</span>
                         <span className={`rounded-lg border px-2 py-0.5 text-[10px] font-bold ${STATUS_BADGE[order.status]}`}>
-                          {order.status.replace('_', ' ')}
+                          {STATUS_LABEL[order.status]}
                         </span>
                         <span className="rounded-lg bg-slate-200/80 px-2 py-0.5 text-[10px] font-bold text-slate-700 dark:bg-slate-700 dark:text-slate-200">
                           {ORIGIN_LABEL[order.origin]}
@@ -350,7 +363,7 @@ export const OrdersScreen: React.FC = () => {
                       </button>
                     </>
                   )}
-                  {order.status !== 'CANCELADO' && order.paymentStatus === 'POR_COBRAR' && (
+                  {sePuedeCobrar(order) && (
                     <button
                       type="button"
                       onClick={() => void collectOrderIntoPos(order)}
