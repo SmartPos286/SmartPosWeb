@@ -29,10 +29,10 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
   CANCELADO: 'Cancelado',
 };
 
-// Un pedido solo se cobra cuando ya se entregó. En revisión (y pendiente) no se
-// ofrece cobrar: primero se entrega y después se pasa por caja.
+// Misma regla que la app: se cobra en cualquier estado mientras no esté
+// cancelado (o anulado, que se lee como cancelado) ni ya cobrado.
 function sePuedeCobrar(order: Pick<Order, 'status' | 'paymentStatus'>): boolean {
-  return order.status === 'ENTREGADO' && order.paymentStatus === 'POR_COBRAR';
+  return order.status !== 'CANCELADO' && order.paymentStatus === 'POR_COBRAR';
 }
 
 const ORIGIN_LABEL: Record<OrderOrigin, string> = {
