@@ -643,7 +643,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     {
       id: 'welcome',
       role: 'assistant',
-      text: '¡Hola! Soy Oli, tu asistente de SmartPOS286. Puedo informarte sobre ventas del día, stock bajo, tasa BCV o ayudarte a registrar gastos y navegar por el sistema.',
+      text: '¡Hola! Soy Oli, tu asistente de NOMA Suite. Puedo informarte sobre ventas del día, stock bajo, tasa BCV o ayudarte a registrar gastos y navegar por el sistema.',
       timestamp: Date.now(),
     },
   ]);
@@ -723,7 +723,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!access.allowed) {
             const msg =
               access.message ||
-              'Acceso rechazado: tu cuenta no posee una licencia activa en SmartPOS286.';
+              'Acceso rechazado: tu cuenta no posee una licencia activa en NOMA Suite.';
             authGateReasonRef.current = msg;
             setAuthGateError(msg);
             setLicenseAccessState('DENIED');
@@ -3126,7 +3126,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const parsed = JSON.parse(jsonText);
         const data = (parsed.data ?? parsed) as Partial<PersistedState & EncryptedPosBackupPackage>;
         if (!Array.isArray(data.products)) {
-          return { ok: false, error: 'El archivo JSON no corresponde a un respaldo válido de SmartPOS286 / CajaPOS.' };
+          return { ok: false, error: 'El archivo JSON no corresponde a un respaldo válido de NOMA Suite / CajaPOS.' };
         }
         const restored = restoreEncryptedPosBackupPackage(data, state.settings);
         setState((prev) => {
@@ -3485,7 +3485,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!access.allowed) {
           const msg =
             access.message ||
-            'Acceso rechazado: tu cuenta no posee una licencia activa en SmartPOS286.';
+            'Acceso rechazado: tu cuenta no posee una licencia activa en NOMA Suite.';
           authGateReasonRef.current = msg;
           setAuthGateError(msg);
           setLicenseAccessState('DENIED');
