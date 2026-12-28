@@ -337,7 +337,7 @@ export const SettingsScreen: React.FC = () => {
           <div>
             <p className="text-sm font-extrabold">Estado de Licencia</p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {isLicensed ? 'SmartPOS286 Comercial Activo' : 'Modo Prueba (10 prod / 5 fact. diarias)'}
+              {isLicensed ? 'NOMA Suite Comercial Activo' : 'Modo Prueba (10 prod / 5 fact. diarias)'}
             </p>
           </div>
           <button

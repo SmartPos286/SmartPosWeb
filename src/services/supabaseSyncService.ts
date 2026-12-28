@@ -616,7 +616,7 @@ export function evaluateLicenseAccess(
       isAdmin: false,
       license: null,
       reason: 'NOT_FOUND',
-      message: `Acceso rechazado: el correo ${displayEmail} no posee una licencia registrada en SmartPOS286. Solicita la activación al administrador.`,
+      message: `Acceso rechazado: el correo ${displayEmail} no posee una licencia registrada en NOMA Suite. Solicita la activación al administrador.`,
     };
   }
   if (license.status === 'DISABLED') {

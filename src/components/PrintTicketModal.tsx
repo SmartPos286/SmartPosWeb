@@ -93,12 +93,12 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc: docSnap
 
   const caption = (() => {
     if (doc.type === 'sale') {
-      return `Comprobante de venta N° ${doc.sale.id} · ${state.settings.storeName || 'SmartPOS286'}`;
+      return `Comprobante de venta N° ${doc.sale.id} · ${state.settings.storeName || 'NOMA Suite'}`;
     }
     if (doc.type === 'quote') {
-      return `Presupuesto ${doc.quote.quoteNumber} · ${state.settings.storeName || 'SmartPOS286'}`;
+      return `Presupuesto ${doc.quote.quoteNumber} · ${state.settings.storeName || 'NOMA Suite'}`;
     }
-    return `Nota de entrega ${doc.note.noteNumber} · ${state.settings.storeName || 'SmartPOS286'}`;
+    return `Nota de entrega ${doc.note.noteNumber} · ${state.settings.storeName || 'NOMA Suite'}`;
   })();
 
   const handleSendToWhatsApp = async () => {
@@ -219,7 +219,7 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({ doc: docSnap
                   PRESUPUESTO / COTIZACIÓN COMERCIAL
                 </p>
               )}
-              <p className="text-base font-extrabold">{state.settings.storeName || 'SMARTPOS286'}</p>
+              <p className="text-base font-extrabold">{state.settings.storeName || 'NOMA SUITE'}</p>
               <p>RIF: {state.settings.storeRif || 'J-00000000-0'}</p>
               {state.settings.storeAddress && <p>{state.settings.storeAddress}</p>}
               {state.settings.storePhone && <p>Telf: {state.settings.storePhone}</p>}

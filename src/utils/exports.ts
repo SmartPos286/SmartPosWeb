@@ -406,7 +406,7 @@ export function renderSaleTicketCanvas(params: {
   );
   y += lineH + 4;
   ctx.font = `bold ${is80 ? 20 : 16}px monospace`;
-  ctx.fillText(settings.storeName || 'SMARTPOS286', center, y);
+  ctx.fillText(settings.storeName || 'NOMA SUITE', center, y);
   y += lineH;
   ctx.font = `${is80 ? 14 : 12}px monospace`;
   ctx.fillText(`RIF: ${settings.storeRif || 'J-00000000-0'}`, center, y);
@@ -472,7 +472,7 @@ export function buildWhatsAppUrlForSale(settings: StoreSettings, sale: Sale, ite
   if (sale.paymentCreditUsd > 0.001) payments.push(`Crédito: $${sale.paymentCreditUsd.toFixed(2)}`);
 
   const lines = [
-    `*${settings.storeName || 'SmartPOS286'}*`,
+    `*${settings.storeName || 'NOMA Suite'}*`,
     `RIF: ${settings.storeRif}`,
     `Comprobante N° #${sale.id}`,
     estadoVenta(sale) === 'ANULADA' ? `*ESTADO: ANULADA*` : sale.status === 'DEVUELTA' ? `*ESTADO: DEVOLUCIÓN EMITIDA*` : '',
@@ -502,7 +502,7 @@ export function buildWhatsAppUrlForSale(settings: StoreSettings, sale: Sale, ite
 export function buildWhatsAppUrlForQuote(settings: StoreSettings, quote: Quote, items: QuoteItem[]): string {
   const lines = [
     `*PRESUPUESTO ${quote.quoteNumber}*`,
-    `*${settings.storeName || 'SmartPOS286'}*`,
+    `*${settings.storeName || 'NOMA Suite'}*`,
     `Emisión: ${formatDateTimeWithSeconds(quote.timestamp)}`,
     `Cliente: ${quote.customerName} (${quote.customerDocument})`,
     `Válido hasta: ${formatDateOnly(quote.validUntil)}`,
@@ -530,7 +530,7 @@ export function buildWhatsAppUrlForDeliveryNote(
   const lines = [
     `*NOTA DE ENTREGA ${note.noteNumber}*`,
     `NO VÁLIDO PARA CRÉDITO FISCAL`,
-    `*${settings.storeName || 'SmartPOS286'}*`,
+    `*${settings.storeName || 'NOMA Suite'}*`,
     `Emisión: ${formatDateTimeWithSeconds(note.timestamp)}`,
     `Cliente: ${note.customerName} (${note.customerDocument})`,
     note.recipientName ? `Recibe: ${note.recipientName}` : '',

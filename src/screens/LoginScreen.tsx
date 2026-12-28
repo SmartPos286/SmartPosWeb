@@ -97,7 +97,8 @@ export const LoginScreen: React.FC = () => {
           <div className="mx-auto mb-3 flex h-20 w-20 items-center justify-center rounded-2xl bg-white/10 shadow-inner">
             <SmartPos286Logo size={68} />
           </div>
-          <h1 className="text-2xl font-extrabold tracking-tight">SmartPOS286</h1>
+          <h1 className="text-2xl font-extrabold tracking-tight">NOMA Suite</h1>
+          <p className="mt-1 text-center text-xs font-medium text-slate-500 dark:text-slate-400">Todo tu negocio, centralizado en una sola Suite</p>
           <p className="mt-1 text-xs text-sky-200">
             Facturación Multimoneda ($ / Bs.) • Control Comercial e IA
           </p>

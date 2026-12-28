@@ -30,7 +30,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
           <div className="w-full max-w-md space-y-4 rounded-2xl border border-rose-500/40 bg-[#1E2D48] p-6 shadow-2xl">
             <div className="flex items-center gap-3 text-rose-400">
               <AlertTriangle className="h-6 w-6 shrink-0" />
-              <h2 className="text-base font-extrabold">Se produjo un error en SmartPOS286</h2>
+              <h2 className="text-base font-extrabold">Se produjo un error en NOMA Suite</h2>
             </div>
             <p className="break-words rounded-xl bg-slate-950/60 p-3 font-mono text-xs text-slate-300">
               {this.state.message}

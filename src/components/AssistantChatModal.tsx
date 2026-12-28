@@ -79,7 +79,7 @@ export const AssistantChatModal: React.FC = () => {
               <Bot className="h-6 w-6" />
             </div>
             <div>
-              <h3 className="text-base font-extrabold">Asistente Oli • SmartPOS286</h3>
+              <h3 className="text-base font-extrabold">Asistente Oli • NOMA Suite</h3>
               <p className="text-xs text-white/80">Inteligencia comercial en tiempo real</p>
             </div>
           </div>

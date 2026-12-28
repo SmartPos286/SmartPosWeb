@@ -100,7 +100,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       <div className="flex items-center gap-3 border-b border-slate-200/70 px-4 py-4 dark:border-slate-700/70">
         <SmartPos286Logo size={40} className="shrink-0" />
         <div className="min-w-0">
-          <p className="truncate text-sm font-extrabold tracking-tight">SmartPOS286</p>
+          <p className="truncate text-sm font-extrabold tracking-tight">NOMA Suite</p>
           <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
             {state.settings.storeName}
           </p>
@@ -239,7 +239,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </button>
             <div>
               <h1 className="text-base font-extrabold leading-tight sm:text-lg">
-                {activeRoute === 'home' ? 'Panel de Módulos' : currentMeta?.title ?? 'SmartPOS286'}
+                {activeRoute === 'home' ? 'Panel de Módulos' : currentMeta?.title ?? 'NOMA Suite'}
               </h1>
               <p className="hidden text-xs text-slate-500 sm:block dark:text-slate-400">
                 {activeRoute === 'home'
@@ -349,7 +349,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <button
               type="button"
               onClick={() => setIsAboutOpen(true)}
-              title="Acerca de SmartPOS286"
+              title="Acerca de NOMA Suite"
               className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-300/70 text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-700"
             >
               <Info className="h-4 w-4" />

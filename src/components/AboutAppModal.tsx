@@ -31,7 +31,7 @@ export const AboutAppModal: React.FC = () => {
               <SmartPos286Logo size={36} />
             </div>
             <div>
-              <h2 className="text-lg font-extrabold">Acerca de SmartPOS286</h2>
+              <h2 className="text-lg font-extrabold">Acerca de NOMA Suite</h2>
               <p className="text-xs text-white/80">Sistema de Facturación y Control Comercial</p>
             </div>
           </div>
@@ -72,9 +72,9 @@ export const AboutAppModal: React.FC = () => {
           {tab === 'general' && (
             <>
               <div className="rounded-2xl border border-indigo-500/30 bg-indigo-500/10 p-4">
-                <h3 className="font-bold text-indigo-700 dark:text-sky-300">¿Qué es SmartPOS286?</h3>
+                <h3 className="font-bold text-indigo-700 dark:text-sky-300">¿Qué es NOMA Suite?</h3>
                 <p className="mt-1.5 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
-                  SmartPOS286 es una plataforma integral de facturación con inteligencia artificial, diseñada para el control total de comercios, bodegones, restaurantes, farmacias y tiendas minoristas. Permite gestionar ventas multimoneda ($ USD y Bs.), inventario en tiempo real, arqueos de caja, clientes, proveedores y estadísticas de rentabilidad.
+                  NOMA Suite es la app de facturación: una plataforma integral de facturación con inteligencia artificial, diseñada para el control total de comercios, bodegones, restaurantes, farmacias y tiendas minoristas. Permite gestionar ventas multimoneda ($ USD y Bs.), inventario en tiempo real, arqueos de caja, clientes, proveedores y estadísticas de rentabilidad.
                 </p>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
@@ -179,7 +179,7 @@ export const AboutAppModal: React.FC = () => {
         </div>
 
         <div className="flex items-center justify-between border-t border-slate-200 px-6 py-3.5 dark:border-slate-700">
-          <span className="text-xs text-slate-500 dark:text-slate-400">SmartPOS286 v2.5 • Edición Comercial</span>
+          <span className="text-xs text-slate-500 dark:text-slate-400">NOMA Suite v2.5 • Edición Comercial</span>
           <button
             type="button"
             onClick={() => setIsAboutOpen(false)}

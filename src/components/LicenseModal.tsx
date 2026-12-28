@@ -41,7 +41,7 @@ export const LicenseModal: React.FC = () => {
           <div className="flex items-center gap-2.5">
             <ShieldCheck className="h-6 w-6" />
             <div>
-              <h3 className="text-base font-bold">Licencia SmartPOS286</h3>
+              <h3 className="text-base font-bold">Licencia NOMA Suite</h3>
               <p className="text-xs text-white/80">Estado de suscripción y límites operativos</p>
             </div>
           </div>
